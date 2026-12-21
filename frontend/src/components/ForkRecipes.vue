@@ -11,6 +11,7 @@ interface Recipe {
   seeded: boolean;
   ttlHours: number;
   hasToken: boolean;
+  inheritEnvironment: boolean;
 }
 
 const props = defineProps<{ apps: AppInfo[]; initialSource: string }>();
@@ -27,6 +28,7 @@ const name = ref('');
 const ttlHours = ref(24);
 const selected = ref<string[]>([]);
 const environments = ref<Record<string, string>>({});
+const inheritEnvironment = ref(true);
 const selectedServices = computed(() => source.value?.services.filter((s) => selected.value.includes(s.serviceId)) ?? []);
 const hasGitService = computed(() => selectedServices.value.some((s) => s.image.startsWith('halfcloud/app-')));
 const seedService = ref('');
@@ -48,6 +50,7 @@ function selectSource(id: string) {
   name.value = `${source.value?.name.slice(0, 52) ?? ''} previews`;
   selected.value = source.value?.services.map((s) => s.serviceId) ?? [];
   environments.value = {};
+  inheritEnvironment.value = true;
   seedService.value = seedCommand.value = '';
 }
 
@@ -104,12 +107,26 @@ function save() {
   run('Saving recipe…', async () => {
     const services = selected.value.map((serviceId) => ({ serviceId, environment: parseEnvironment(serviceId) }));
     const seed = seedService.value ? { serviceId: seedService.value, command: seedArgs() } : undefined;
-    const saved = await api<Recipe>(endpoint, { method: 'POST', body: JSON.stringify({ name: name.value, sourceAppId: sourceId.value, services, seed, ttlHours: ttlHours.value }) });
+    const saved = await api<Recipe>(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ name: name.value, sourceAppId: sourceId.value, services, seed, ttlHours: ttlHours.value, inheritEnvironment: inheritEnvironment.value }),
+    });
     recipes.value.unshift(saved);
     recipeId.value = saved.id;
     environments.value = {};
     notice.value = 'Recipe saved. Deploy a branch or create a token for GitHub Actions.';
     if (branch.value) await deploy();
+  });
+}
+
+function changeEnvironmentInheritance() {
+  const current = recipe.value!;
+  const enabled = !current.inheritEnvironment;
+  if (enabled && !window.confirm('Copy the source App’s environment, including secrets, to new previews? Code in branches deployed with this recipe can read those values.')) return;
+  run('Saving environment setting…', async () => {
+    await api(`${endpoint}/${current.id}/environment-inheritance`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+    current.inheritEnvironment = enabled;
+    notice.value = 'Environment setting saved for new previews. Your deployment token still works.';
   });
 }
 
@@ -161,7 +178,9 @@ function deleteRecipe() {
           <span v-for="service in recipe.services" :key="service">{{ service }}</span>
           <span>{{ recipe.seeded ? 'Seed on first deploy' : 'No seed' }}</span>
           <span>Expires after {{ recipe.ttlHours }}h</span>
+          <span>{{ recipe.inheritEnvironment ? 'Copies source environment' : 'Custom environment only' }}</span>
         </div>
+        <button type="button" class="text-button" @click="changeEnvironmentInheritance">{{ recipe.inheritEnvironment ? 'Stop copying source environment' : 'Copy source environment for new previews' }}</button>
         <form class="inline" @submit.prevent="run('Deploying…', deploy)">
           <input v-model.trim="branch" required maxlength="200" placeholder="feature/my-branch" aria-label="Git branch">
           <button class="button primary" :disabled="!branch">Deploy branch</button>
@@ -203,16 +222,21 @@ function deleteRecipe() {
         <p>Each successful deploy resets the timer. Expiration removes the preview and its data.</p>
         <h4>Services</h4>
         <p>Choose at least one Git Service. Storage starts empty. Published web ports get new public URLs.</p>
+        <label class="custom-model-toggle">
+          <input v-model="inheritEnvironment" type="checkbox">
+          <strong>Copy environment from the source App</strong>
+        </label>
+        <p v-if="inheritEnvironment">HalfCloud copies all variables, including secrets, and adjusts recognized local URLs and PostgreSQL credentials. Branch code can read inherited secrets and reach configured external services. Use this for trusted branches.</p>
         <div v-for="s in source?.services" :key="s.serviceId" class="service">
           <label class="custom-model-toggle">
             <input v-model="selected" type="checkbox" :value="s.serviceId" @change="seedService === s.serviceId && (seedService = '')">
             <strong>{{ s.name }}</strong> {{ s.image.startsWith('halfcloud/app-') ? 'Git build' : s.image }}
           </label>
           <details v-if="selected.includes(s.serviceId)">
-            <summary>Preview environment {{ environments[s.serviceId] ? '· configured' : '' }}</summary>
+            <summary>{{ inheritEnvironment ? 'Environment overrides' : 'Preview environment' }} {{ environments[s.serviceId] ? '· configured' : '' }}</summary>
             <p>Enter one <code>KEY=value</code> per line. Use <code v-pre>{{secret:db}}</code> for a shared per-preview password or <code v-pre>{{url:web}}</code> for the web URL. Branch code can read these values.</p>
             <textarea v-model="environments[s.serviceId]" rows="3" spellcheck="false" :aria-label="`${s.name} preview variables`" placeholder="NODE_ENV=staging"></textarea>
-            <button v-if="!environments[s.serviceId]" type="button" class="text-button" @click="importValues(s)">Import unprotected values</button>
+            <button v-if="!inheritEnvironment && !environments[s.serviceId]" type="button" class="text-button" @click="importValues(s)">Import unprotected values</button>
           </details>
         </div>
         <label for="seed">Seed database on first deploy</label>

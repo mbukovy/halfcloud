@@ -10,6 +10,7 @@ import { RedirectStore } from './redirects.js';
 import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normalizeRepositoryUrl, validateBranch, type RepositoryUpdateRun, type ServiceUpdateRecipe } from './repositories.js';
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
 import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
+import { inheritForkEnvironments } from './fork-environment.js';
 import { PreviewReadinessError, previewFailureReason, type PreviewDeployment, type PreviewProgress } from './preview-diagnostics.js';
 
 export class AppBusyError extends Error {
@@ -449,7 +450,20 @@ export class ApplicationService {
         await this.assertHostnameAvailable(item.hostname);
         urls.set(service.name, `https://${item.hostname}`);
       }
-      const environments = forkEnvironments(recipe.services, urls);
+      let environments = forkEnvironments(recipe.services, urls);
+      if (recipe.inheritEnvironment) {
+        const sourceServices = (await this.getApp(source.id, false)).services;
+        const sources = await Promise.all(recipe.services.map(async (service) => {
+          const current = sourceServices.find((candidate) => candidate.serviceId === service.serviceId);
+          if (!current) throw new ForkError('A selected source Service is missing. Create a recipe with the current Services.');
+          const { environment } = await this.docker.getContainerEnvironment(current.id);
+          return [service.serviceId, {
+            name: current.name, runtimeName: current.runtimeName, image: current.image,
+            hostnames: current.domains.map((domain) => domain.hostname), environment,
+          }] as const;
+        }));
+        environments = inheritForkEnvironments(recipe.services, environments, urls, new Map(sources));
+      }
       for (const item of plan) {
         const { service, serviceId } = item;
         if (!service.update) continue;

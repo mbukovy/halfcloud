@@ -54,6 +54,13 @@ test('deployment tokens survive restart, are bound to one recipe and cannot chan
   const list = await api('fork-recipes', 'GET', undefined, undefined, true);
   assert.equal(list.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await list.json(), [other, { ...recipe, hasToken: true }]);
+  const inheritancePath = `fork-recipes/${recipe.id}/environment-inheritance`;
+  assert.equal((await api(inheritancePath, 'PUT', { enabled: true }, token)).status, 401);
+  assert.equal((await api(inheritancePath, 'PUT', { enabled: true }, undefined, true)).status, 204);
+  assert.equal(store.authenticate(`Bearer ${token}`).inheritEnvironment, true);
+  assert.equal(store.list().find(({ id }) => id === recipe.id).inheritEnvironment, true);
+  assert.equal((await api(inheritancePath, 'PUT', { enabled: false }, undefined, true)).status, 204);
+  assert.equal(store.authenticate(`Bearer ${token}`).inheritEnvironment, false);
   const rotated = await api(tokenPath, 'POST', {}, undefined, true);
   assert.equal(rotated.headers.get('cache-control'), 'no-store');
   const { token: replacement } = await rotated.json();

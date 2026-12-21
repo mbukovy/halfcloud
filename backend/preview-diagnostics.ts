@@ -32,6 +32,7 @@ export function previewFailureReason(error: unknown, stage: PreviewDeployment['s
   if (error instanceof GitRepositoryError) return error.code;
   const detail = `${error.message}\n${logs}`;
   if (/no space left on device/i.test(detail)) return 'disk_full';
+  if (/superuser password is not specified|at least one non-empty value for POSTGRES_PASSWORD/i.test(detail)) return 'postgres_password_missing';
   if (/missing environment variable|environment variable .+ is (required|missing)|E_MISSING_ENV_VALUE|E_INVALID_ENV_VALUE/i.test(detail)) return 'invalid_environment';
   if (/password authentication failed|28P01|pg_hba\.conf rejects connection/i.test(detail)) return 'database_authentication_failed';
   if (/database .+ does not exist|3D000/i.test(detail)) return 'database_missing';

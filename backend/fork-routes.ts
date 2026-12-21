@@ -54,6 +54,11 @@ export function forkManagement(apps: ApplicationService) {
   router.use((_request, response, next) => { response.set('Cache-Control', 'no-store'); next(); });
   router.get('/', (_request, response) => response.json(store.list()));
   router.post('/', async (request, response) => response.status(201).json(await apps.saveForkRecipe(forkInputSchema.parse(request.body))));
+  router.put('/:id/environment-inheritance', (request, response) => {
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
+    store.setEnvironmentInheritance(request.params.id, enabled);
+    response.status(204).end();
+  });
   router.post('/:id/deploy', async (request, response) => {
     const { branch } = deployment.parse(request.body);
     response.json(await apps.deployFork(store.get(request.params.id), branch));

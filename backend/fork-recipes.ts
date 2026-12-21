@@ -23,6 +23,7 @@ export const forkInputSchema = z.object({
   }).strict()).min(1).max(100),
   seed: z.object({ serviceId, command: deploymentCommandSchema }).strict().optional(),
   ttlHours: forkTtlHoursSchema.optional(),
+  inheritEnvironment: z.boolean().optional(),
 }).strict().refine(({ services }) => new Set(services.map((s) => s.serviceId)).size === services.length, 'Choose each Service only once');
 
 export type ForkInput = z.infer<typeof forkInputSchema>;
@@ -133,7 +134,8 @@ export class ForkRecipeStore {
   save(input: Omit<ForkRecipe, 'id'>) {
     const id = randomUUID();
     const ttlHours = input.ttlHours ?? defaultForkTtlHours;
-    const summary = { id, name: input.name, sourceAppId: input.sourceAppId, services: input.services.map((s) => s.name), seeded: !!input.seed, ttlHours };
+    const summary = { id, name: input.name, sourceAppId: input.sourceAppId, services: input.services.map((s) => s.name),
+      seeded: !!input.seed, ttlHours, inheritEnvironment: input.inheritEnvironment ?? false };
     this.db.prepare('INSERT INTO fork_recipes(id, source_app_id, recipe, summary) VALUES (?, ?, ?, ?)')
       .run(id, input.sourceAppId, JSON.stringify({ ...input, id, ttlHours }), JSON.stringify(summary));
     return { ...summary, hasToken: false };
@@ -141,7 +143,15 @@ export class ForkRecipeStore {
 
   list() {
     return this.db.prepare('SELECT summary, token_hash IS NOT NULL AS active FROM fork_recipes ORDER BY rowid DESC').all()
-      .map((row) => ({ ttlHours: defaultForkTtlHours, ...JSON.parse(String(row.summary)), hasToken: !!row.active }));
+      .map((row) => ({ ttlHours: defaultForkTtlHours, inheritEnvironment: false, ...JSON.parse(String(row.summary)), hasToken: !!row.active }));
+  }
+
+  setEnvironmentInheritance(id: string, enabled: boolean) {
+    const json = JSON.stringify(enabled);
+    const changed = this.db.prepare(`UPDATE fork_recipes
+      SET recipe = json_set(recipe, '$.inheritEnvironment', json(?)), summary = json_set(summary, '$.inheritEnvironment', json(?))
+      WHERE id = ?`).run(json, json, id).changes;
+    if (!changed) throw new ForkError('Fork recipe not found', 404);
   }
 
   recordDeployment(attempt: PreviewDeployment) {

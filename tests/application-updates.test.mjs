@@ -290,6 +290,60 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   await assert.rejects(applications.deployFork(recipe, branch), /settings have changed/);
 });
 
+test('inheriting a fork recipe copies the source environment and scopes PostgreSQL and URLs to each new preview', async (t) => {
+  const { applications, apps, app, runtime, input, created, environment } = await previewFixture(t);
+  const [web, , db] = runtime.services;
+  db.image = 'postgres:17';
+  runtime.builds.set(db.image, `sha256:${'d'.repeat(64)}`);
+  const sourceApp = await applications.getApp(app.id, false);
+  const sourceUrl = `https://${sourceApp.services.find((s) => s.id === web.id).domains[0].hostname}`;
+  const dbPassword = 'original-private-db-password';
+  const sourceEnvironments = {
+    [web.id]: {
+      API_KEY: secret, MULTILINE: 'line one\nline two', APP_URL: sourceUrl, CALLBACK: `${sourceUrl}/auth/callback?login=1`,
+      DB_HOST: db.runtimeName, DB_USER: 'cashopti', DB_PASSWORD: dbPassword,
+      DATABASE_URL: `postgresql://cashopti:${dbPassword}@${db.runtimeName}:5432/cashopti?sslmode=disable`,
+      EXTERNAL_URL: `postgresql://another:${dbPassword}@external.example.org/other`, LOG_LEVEL: 'info',
+    },
+    [db.id]: { POSTGRES_USER: 'cashopti', POSTGRES_DB: 'cashopti' },
+  };
+  t.mock.method(runtime, 'getContainerEnvironment', async (id) => {
+    const service = runtime.services.find((entry) => entry.id === id);
+    assert.equal(service.appId, app.id);
+    return { name: service.serviceId, environment: sourceEnvironments[id] };
+  });
+  const summary = await applications.saveForkRecipe({
+    ...input, inheritEnvironment: true, seed: undefined, services: [
+      { serviceId: web.serviceId, environment: { LOG_LEVEL: 'debug' } },
+      { serviceId: db.serviceId, environment: {} },
+    ],
+  });
+  assert.equal(summary.inheritEnvironment, true);
+  assert.doesNotMatch(JSON.stringify(applications.forkRecipes.get(summary.id)), new RegExp(dbPassword));
+  const recipe = applications.forkRecipes.get(summary.id);
+  const preview = await applications.deployFork(recipe, 'feature/inherited');
+  const [previewDb, previewWeb] = created;
+  const password = previewDb.environment.POSTGRES_PASSWORD;
+  assert.match(password, /^[a-f0-9]{64}$/);
+  assert.equal(previewDb.environment.POSTGRES_DB, 'cashopti');
+  assert.equal(previewWeb.environment.API_KEY, secret);
+  assert.equal(previewWeb.environment.MULTILINE, 'line one\nline two');
+  assert.equal(previewWeb.environment.APP_URL, preview.urls[0]);
+  assert.equal(previewWeb.environment.CALLBACK, `${preview.urls[0]}/auth/callback?login=1`);
+  assert.equal(previewWeb.environment.DB_HOST, db.name);
+  assert.equal(previewWeb.environment.DB_PASSWORD, password);
+  assert.equal(previewWeb.environment.DATABASE_URL, `postgresql://cashopti:${password}@${db.name}:5432/cashopti?sslmode=disable`);
+  assert.equal(previewWeb.environment.EXTERNAL_URL, sourceEnvironments[web.id].EXTERNAL_URL);
+  assert.equal(previewWeb.environment.LOG_LEVEL, 'debug');
+  assert.ok((await environment.list(previewWeb.serviceId)).every((variable) => variable.protectedFromAI));
+  assert.equal(sourceEnvironments[web.id].DB_PASSWORD, dbPassword);
+  await applications.deployFork(recipe, 'feature/inherited');
+  assert.equal(created.length, 2);
+  assert.equal((await apps.get(preview.appId)).source.currentCommit, nextCommit);
+  await applications.deployFork(recipe, 'feature/another');
+  assert.notEqual(created[2].environment.POSTGRES_PASSWORD, password);
+});
+
 test('all-Service preview shares only new volumes, and rejects an omitted seed runner or unverified selection', async (t) => {
   const { applications, created, input, worker, runtime } = await previewFixture(t);
   const services = [...input.services, { serviceId: worker.serviceId, environment: {} }];

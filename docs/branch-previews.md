@@ -6,11 +6,15 @@ A fork recipe creates one preview App per branch of an existing repository. For 
 
 1. Expand a verified Git App and select **Fork branch**. You can also use **Settings → API access → New recipe**. The selected Services must be running, with at least one built from Git. If needed, ask HalfCloud to prepare and verify the source App's [update recipes](operating-applications.md) first.
 2. Select the Services and their dependencies. Private DNS names stay the same within the preview network. Published web ports get new public HTTPS addresses. Custom domains, domain passwords, source data and webhooks are not copied. Read-only configuration mounts are unsupported.
-3. Expand **Preview environment** for each Service. Image defaults apply; add `KEY=value` lines for the preview. **Import unprotected values** copies single-line values that are visible to AI. Review endpoints and credentials before saving: branch code can read whatever you provide. Preview overrides are stored locally and protected from AI.
+3. Leave **Copy environment from the source App** selected to use the deployed Services' environment, including protected values. You can add per-Service `KEY=value` overrides when a preview needs different settings. Use inheritance for branches you trust: their code can read inherited secrets, and any external endpoints still refer to the same external systems.
 4. Optionally choose a Service to seed the database, e.g. `npm run db:seed` from `web`. Use a JSON argument array for arguments containing spaces. Commands run directly without shell expansion in a temporary container with the Service's environment and mounts. A Git Service uses the preview network; a supporting Service shares its running container's network so database clients can use localhost. The timeout is five minutes.
 5. Set the **Preview lifetime** in hours (default **24**, range **1–720**). Enter a branch such as `feature/checkout` and choose **Save and deploy branch**, or leave the branch blank to save for later. Once saved, you can also ask chat to deploy a branch with that recipe.
 
-Example for a Postgres Service named `db`:
+HalfCloud rewrites inherited HTTP(S) URLs on selected source domains to the corresponding preview URLs. For an official PostgreSQL image, HalfCloud normally generates a separate password for the new database and uses it in inherited PostgreSQL URLs and `DB_*` or `PG*` settings for the initialized user when they point to that selected Service. Explicit overrides take precedence. Each new preview reads the then-current source environment; later deploys to the same preview keep its settings and data.
+
+Older recipes keep their existing behavior. In **Settings → API access**, choose the recipe and select **Copy source environment for new previews** to enable it without replacing its token. This applies when creating a preview, including retrying a branch whose failed preview was cleaned up.
+
+Example with inheritance off, for a PostgreSQL Service named `db`:
 
 ```dotenv
 POSTGRES_USER=preview
