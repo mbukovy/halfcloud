@@ -6,13 +6,14 @@ HalfCloud can check Ubuntu package updates and apply **opt-in, daily security pa
 
 Expand **VPS maintenance** below the CPU, memory, disk, and uptime metrics. On mobile, open **Server** first. The panel shows:
 
-- pending installed-package updates and the security-update subset;
+- pending Ubuntu security fixes and a separate count of other server updates;
 - the last successful check and a notice if it is missing or older than 48 hours;
 - whether maintenance is running, failed, or was interrupted;
-- whether Ubuntu requires a reboot;
 - HalfCloud's automatic patch setting and recent maintenance events.
 
-Choose **Enable automatic patches**, review the service-restart implications, and confirm. HalfCloud's setting starts disabled. You can also ask the AI:
+When Ubuntu needs a reboot, a notification bell appears in the dashboard header. Select it for restart guidance.
+
+Choose **Turn on automatic security updates**, review the service-restart implications, and confirm. HalfCloud's setting starts disabled. You can also ask the AI:
 
 - `Does my VPS need security updates?`
 - `Enable automatic OS security updates`

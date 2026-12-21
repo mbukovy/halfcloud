@@ -318,6 +318,7 @@ input:focus, textarea:focus { border-color: var(--ink); box-shadow: 0 0 0 3px va
 .health-dot, .status-dot { width: 7px; height: 7px; display: inline-block; border-radius: 50%; background: var(--green); margin-right: 8px; box-shadow: 0 0 0 3px var(--health-ring); }
 .header-actions { min-width: 0; max-width: 100%; justify-self: end; display: flex; align-items: center; gap: 22px; }
 .header-actions > button { flex-shrink: 0; white-space: nowrap; }
+#server-notifications:empty { display: none; }
 .theme-toggle { display: inline-grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--text-secondary); cursor: pointer; }
 .theme-toggle:hover { border-color: var(--border-hover); background: var(--surface); color: var(--ink); }
 .theme-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }

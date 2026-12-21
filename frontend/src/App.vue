@@ -1314,6 +1314,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="server-health"><span class="health-dot"></span><span>HOST HEALTHY</span></div>
       <div class="header-actions">
+        <div id="server-notifications"></div>
         <button
           class="theme-toggle"
           type="button"
