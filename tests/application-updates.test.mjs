@@ -252,7 +252,13 @@ async function previewFixture(t) {
 }
 
 test('branch previews reuse saved builds, isolate storage and environment, and only seed once across pushes', async (t) => {
-  const { applications, recipe, app, events, runtime, created, apps, environment, repositories } = await previewFixture(t);
+  const { applications, recipe: originalRecipe, app, events, runtime, created, apps, environment, repositories } = await previewFixture(t);
+  const { token } = applications.forkRecipes.issueToken(originalRecipe.id);
+  const setup = applications.forkRecipes.setSeedPreparation(originalRecipe.id, [['prepare-schema']]);
+  assert.equal(setup.seedService, 'web');
+  assert.equal(setup.preparationSteps, 1);
+  const recipe = applications.forkRecipes.authenticate(`Bearer ${token}`);
+  assert.deepEqual(recipe.seed.command, originalRecipe.seed.command);
   const initial = structuredClone(runtime.services);
   const branch = 'feature/checkout';
   const first = applications.deployFork(recipe, branch);
@@ -273,7 +279,7 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   assert.ok((await environment.list(web.serviceId)).every((variable) => variable.protectedFromAI));
   assert.equal(web.ports[11000], '3000');
   assert.notEqual(web.serviceId, initial[0].serviceId);
-  assert.deepEqual(events.filter((event) => ['migrate', 'seed'].includes(event)), ['migrate', 'seed']);
+  assert.deepEqual(events.filter((event) => ['migrate', 'prepare-schema', 'seed'].includes(event)), ['migrate', 'prepare-schema', 'seed']);
   assert.equal((await repositories.getServiceUpdates(preview.appId))[0].healthPath, '/ready');
   await apps.renameApp(preview.appId, 'Renamed preview');
   const updated = await applications.deployFork(recipe, branch);
@@ -283,7 +289,7 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   const renewed = await applications.deployFork(recipe, branch);
   assert.equal(renewed.updated, false);
   assert.ok(renewed.expiresAt > updated.expiresAt);
-  assert.deepEqual(events.filter((event) => ['migrate', 'seed'].includes(event)), ['migrate', 'seed', 'migrate']);
+  assert.deepEqual(events.filter((event) => ['migrate', 'prepare-schema', 'seed'].includes(event)), ['migrate', 'prepare-schema', 'seed', 'migrate']);
   assert.deepEqual(runtime.services.filter((s) => s.appId === app.id), initial);
   assert.equal((await apps.get(app.id)).source.currentCommit, currentCommit);
   const another = await applications.deployFork(recipe, 'feature-checkout');

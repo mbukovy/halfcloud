@@ -519,8 +519,13 @@ export class ApplicationService {
       }
       if (recipe.seed) {
         const runner = plan.find((item) => item.service.serviceId === recipe.seed!.serviceId)!;
+        const network = runner.update ? 'app' : 'service';
+        for (const command of recipe.seed.before ?? []) {
+          progress('initializing', 'preparing the preview for seeding', runner.service.name);
+          await this.docker.runServiceInitializationCommand(runner.containerId, command, network, undefined, true);
+        }
         progress('initializing', 'seeding the database', runner.service.name);
-        await this.docker.runServiceInitializationCommand(runner.containerId, recipe.seed.command, runner.update ? 'app' : 'service', undefined, true);
+        await this.docker.runServiceInitializationCommand(runner.containerId, recipe.seed.command, network, undefined, true);
       }
       for (const item of plan) {
         if (!item.update) continue;

@@ -9,6 +9,7 @@ import { createLanguageModel, redactProviderError } from './llm/index.js';
 import type { DeploymentProgress } from './docker.js';
 import { sanitizeGitHubWebhookMessages } from './github-webhook-context.js';
 import { branchSchema, deploymentCommandSchema, GitRepositoryError } from './repositories.js';
+import { previewSeedPreparationSchema } from './fork-recipes.js';
 export { legacyAzureProviderOptions as azureProviderOptions } from './llm/index.js';
 
 type TokenUsage = {
@@ -230,6 +231,7 @@ Rules:
 - Never ask for or attempt to read an SSH private key. HalfCloud generates and uses it outside AI context. Only the public deploy key may be shown. For GitHub, use the exact instruction: Keep Allow write access **disabled**.
 - For a branch preview or fork of an existing App, use listForkRecipes and deployBranchPreview with the requested branch and matching saved recipe. Ask which recipe if ambiguous. If a recipe is missing, direct the user to Fork branch on a verified Git App. New dashboard recipes default to copying the source environment, including secrets, for trusted branches. Legacy recipes can enable this in Settings → API access without changing the deployment token. HalfCloud rewrites recognized source URLs and credentials for selected PostgreSQL Services; optional environment overrides take precedence. Never ask for tokens in chat. A preview has separate storage, network and URLs; deploying the same branch retains its environment and data without reseeding.
 - To investigate a failed branch preview or GitHub Actions /api/deploy error, call inspectPreviewDeployments first with the deployment ID from CI or the branch and recipe if known. Explain the recorded failing step and reason; do not infer success or a specific cause from an HTTP status alone. The diagnostic history survives cleanup of incomplete previews. Do not rerun deployments just to get logs.
+- When asked to fix a preview that seeds before its schema exists, inspect its recipe with getPreviewSeedStatus and verify the migration command in the repository documentation or deployment configuration. Then call configurePreviewSeedPreparation with the migration executable and arguments for approval. This changes only the recipe and preserves its saved seed and token. Do not run the migration on the source App or assume a migration fixes an environment error. After approval, retry the preview if the user requested a redeploy and the failed preview was cleaned up.
 - When asked to deploy automatically on GitHub pushes, call requestGitHubWebhookSetup for the existing App after completing any requested migration or blue/green recipe configuration. It requires verified per-Service update recipes. The trusted widget supplies the payload URL and signing secret, guides GitHub setup, checks a signed delivery, and lets the user explicitly enable automatic updates. Tell the user to complete the widget, then stop; do not ask them to paste a secret or token in chat, and do not claim integration is active before enabled is true. Only the configured branch triggers updates. Pushes use the same deterministic updater with saved deployment strategies, migrations and recovery, not an AI conversation. No GitHub API token is needed, and the SSH deploy key remains separate. Use getGitHubWebhookSetup to restore the widget, inspect status, disable automatic updates, or rotate its secret through the trusted controls. Never enable, disable, or rotate by inventing a tool argument; those actions belong to the widget. Do not automatically rerun failed webhook updates or repair recipes.
 - After the first successful verifyGitDeployment, the interface asks whether to set up automatic deployments with Yes/No buttons. Do not set up automatic deployments unless the user explicitly requested it or chooses Yes. Do not repeat the question in chat; report deployment success and let the interface collect the choice. If the user chooses No, leave automatic deployments off and move on.
 - If an App is waiting for a deploy key after a restart or a new conversation, use getRepositoryDeployKey to restore its existing setup. Never create a replacement App or key merely because conversation history is unavailable.
@@ -410,6 +412,16 @@ export async function createChatStream(
       description: 'Read recent branch preview deployment diagnostics, including failed previews removed during cleanup. Filter by the deployment ID shown in CI, recipe ID, or exact Git branch. Returns safe stages and reasons; does not redeploy.',
       inputSchema: z.object({ id: z.uuid().optional(), recipeId: z.uuid().optional(), branch: branchSchema.optional() }).strict(),
       execute: async (filter) => docker.forkRecipes.listDeployments(filter),
+    }),
+    getPreviewSeedStatus: tool({
+      description: 'Read the seed Service, preparation step count, and Services with saved pre-deploy commands for this preview recipe. Returns no command arguments or credentials.',
+      inputSchema: z.object({ recipeId: z.uuid() }).strict(),
+      execute: async ({ recipeId }) => docker.forkRecipes.seedStatus(recipeId),
+    }),
+    configurePreviewSeedPreparation: tool({
+      description: 'Replace the commands that run on the recipe’s seed Service after saved pre-deploy commands and before its existing seed. Runs only on first deployment of a new preview. Requires approval. Each command is an array of executable and arguments. Only use an empty list when explicitly asked to clear the preparation.',
+      inputSchema: z.object({ recipeId: z.uuid(), commands: previewSeedPreparationSchema }).strict(),
+      execute: async ({ recipeId, commands }) => docker.forkRecipes.setSeedPreparation(recipeId, commands),
     }),
     deployBranchPreview: tool({
       description: 'Deploy a specific Git branch to an isolated fork using an existing recipe. Repeated deployments update the same preview.',
@@ -746,7 +758,7 @@ export async function createChatStream(
     model: createLanguageModel(settings),
     instructions: SYSTEM_PROMPT,
     tools,
-    toolApproval: { cleanServerDisk: 'user-approval', configureServerSecurityUpdates: 'user-approval', resetGitRepository: 'user-approval', clearStaleGitLocks: 'user-approval', deleteApp: 'user-approval', removeService: 'user-approval', addServiceStorage: 'user-approval', runServiceInitializationCommand: 'user-approval', configureServiceUpdateCommand: 'user-approval', deleteManagedVolume: 'user-approval', deleteUnusedVolume: 'user-approval', pruneUnusedImages: 'user-approval', repairStorageOwnership: 'user-approval', removeRouteProtection: 'user-approval' },
+    toolApproval: { cleanServerDisk: 'user-approval', configureServerSecurityUpdates: 'user-approval', resetGitRepository: 'user-approval', clearStaleGitLocks: 'user-approval', deleteApp: 'user-approval', removeService: 'user-approval', addServiceStorage: 'user-approval', runServiceInitializationCommand: 'user-approval', configureServiceUpdateCommand: 'user-approval', configurePreviewSeedPreparation: 'user-approval', deleteManagedVolume: 'user-approval', deleteUnusedVolume: 'user-approval', pruneUnusedImages: 'user-approval', repairStorageOwnership: 'user-approval', removeRouteProtection: 'user-approval' },
   });
   const onError = (error: unknown) => {
     if (error instanceof GitRepositoryError && (error.code === 'invalid_branch' || error.code === 'branch_not_found')) return error.message;

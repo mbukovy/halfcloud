@@ -55,6 +55,8 @@ The workflow logs the HTTP status, duration, and the diagnostic summary if HalfC
 
 For recognized PostgreSQL Services, HalfCloud checks that the database is accepting TCP connections before running migrations or the optional seed. If a seed requires tables that the App normally creates in its startup command, configure a pre-deploy migration or run the migration before the seed in that recipe. Failed preview initialization commands retain their exit code and recognized failure category.
 
+You can ask HalfCloud chat to prepare the schema before an existing preview seed. Review and approve the exact commands in chat. They run on the recipe's seed Service after any saved pre-deploy commands and before the existing seed, only when creating a new preview. The recipe keeps its GitHub token.
+
 ## What gets reused
 
 Saving snapshots the selected Services' verified build files, readiness paths, deployment strategies, migrations, and supporting image IDs. Keep those supporting images available locally. Private GitHub previews use the source App's read-only deploy key. The first deployment builds the selected Git Services, starts dependencies on fresh storage, checks their running state and Docker health checks, runs saved migrations, seeds once, then starts and verifies the Git Services. For databases without a health check, make the migration or seed command wait for database readiness.

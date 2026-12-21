@@ -350,6 +350,7 @@ function toolLabel(part: Record<string, unknown>) {
     requestBasicAuthPasswordChange: 'Changing route credentials', removeRouteProtection: 'Making route public',
     requestGitHubWebhookSetup: 'Setting up GitHub automatic updates', getGitHubWebhookSetup: 'Checking GitHub automatic updates',
     listForkRecipes: 'Checking preview recipes', deployBranchPreview: 'Deploying branch preview',
+    getPreviewSeedStatus: 'Checking preview seed setup', configurePreviewSeedPreparation: 'Configuring preview seed preparation',
     getContainerLogs: 'Reading logs', getContainerStats: 'Reading container metrics', getServerStats: 'Reading server metrics',
   };
   return labels[name] ?? name;
@@ -584,6 +585,10 @@ function toolDetails(part: Record<string, unknown>) {
   if (name === 'setEnvironmentVariable' && typeof input?.name === 'string') details.push({ text: `Environment key: ${input.name}` });
   if (['runServiceCommand', 'runServiceInitializationCommand', 'configureServiceUpdateCommand'].includes(name) && Array.isArray(input?.command)) details.push({ text: `Arguments: ${JSON.stringify(input.command)}` });
   if (name === 'configureServiceUpdateCommand') details.push({ text: input?.command === null ? 'Remove saved pre-deploy command' : 'Runs before every future Git deployment, including GitHub pushes' });
+  if (name === 'configurePreviewSeedPreparation' && Array.isArray(input?.commands)) {
+    details.push({ text: `Recipe: ${input.recipeId}` });
+    details.push({ text: input.commands.length ? `Commands: ${JSON.stringify(input.commands)}` : 'Remove preparation commands' });
+  }
   if (name === 'configureServiceDeploymentStrategy') details.push({ text: input?.strategy === 'blue-green' ? 'Deployment: healthy blue/green HTTP traffic switch' : 'Deployment: stop/start replacement' });
   if (name === 'runServiceInitializationCommand') details.push({ text: input?.networkMode === 'service' ? 'Network: live Service localhost' : 'Network: private App network' });
   if (typeof input?.volumeName === 'string') details.push({ text: `Volume: ${input.volumeName}` });
@@ -726,6 +731,11 @@ function approvalCopy(part: Record<string, unknown>) {
       targets,
     };
   }
+  if (name === 'configurePreviewSeedPreparation') return {
+    title: 'Save these preview preparation commands?',
+    detail: 'This replaces the preparation commands for this recipe. They run before the existing seed on the first deployment of each new preview and can change its data.',
+    targets,
+  };
   if (name === 'removeRouteProtection') return { title: 'Make this route public?', detail: 'Anyone who knows the URL will be able to access it without a password.', targets };
   if (name === 'deleteApp') {
     const deletesData = recordValue(part.input)?.deleteData === true;

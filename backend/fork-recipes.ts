@@ -10,6 +10,7 @@ import type { PreviewDeployment } from './preview-diagnostics.js';
 const serviceId = z.string().regex(/^service_[a-zA-Z0-9_-]{1,120}$/);
 export const defaultForkTtlHours = 24;
 export const forkTtlHoursSchema = z.number().int().min(1).max(720);
+export const previewSeedPreparationSchema = z.array(deploymentCommandSchema).max(5);
 export function forkExpiration(hours = defaultForkTtlHours, now = Date.now()) {
   return new Date(now + hours * 3_600_000).toISOString();
 }
@@ -21,7 +22,7 @@ export const forkInputSchema = z.object({
     serviceId,
     environment: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(32768).regex(/^[^\0]*$/)).default({}),
   }).strict()).min(1).max(100),
-  seed: z.object({ serviceId, command: deploymentCommandSchema }).strict().optional(),
+  seed: z.object({ serviceId, command: deploymentCommandSchema, before: previewSeedPreparationSchema.optional() }).strict().optional(),
   ttlHours: forkTtlHoursSchema.optional(),
   inheritEnvironment: z.boolean().optional(),
 }).strict().refine(({ services }) => new Set(services.map((s) => s.serviceId)).size === services.length, 'Choose each Service only once');
@@ -152,6 +153,27 @@ export class ForkRecipeStore {
       SET recipe = json_set(recipe, '$.inheritEnvironment', json(?)), summary = json_set(summary, '$.inheritEnvironment', json(?))
       WHERE id = ?`).run(json, json, id).changes;
     if (!changed) throw new ForkError('Fork recipe not found', 404);
+  }
+
+  seedStatus(id: string) {
+    const recipe = this.get(id);
+    const service = recipe.services.find((entry) => entry.serviceId === recipe.seed?.serviceId);
+    return {
+      recipeId: id, name: recipe.name, seedService: service?.name ?? null,
+      preparationSteps: recipe.seed?.before?.length ?? 0,
+      savedMigrations: recipe.services.filter((entry) => entry.update?.preDeployCommand).map((entry) => entry.name),
+    };
+  }
+
+  setSeedPreparation(id: string, commands: string[][]) {
+    const before = previewSeedPreparationSchema.parse(commands);
+    const { seed, services } = this.get(id);
+    if (!seed || !services.some((entry) => entry.serviceId === seed.serviceId)) {
+      throw new ForkError('This preview recipe has no seed Service');
+    }
+    this.db.prepare(`UPDATE fork_recipes SET recipe = json_set(recipe, '$.seed.before', json(?)) WHERE id = ?`)
+      .run(JSON.stringify(before), id);
+    return this.seedStatus(id);
   }
 
   recordDeployment(attempt: PreviewDeployment) {
