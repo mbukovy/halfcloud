@@ -450,16 +450,25 @@ async function copyRepositoryPublicKey(part: Record<string, unknown>) {
 
 async function verifyRepositorySetup(part: Record<string, unknown>) {
   const setup = repositorySetup(part);
-  if (!setup || setup.status === 'verified') return;
+  if (!setup || setup.status === 'verified' || setup.form.verifying || chatBusy.value) return;
+  const origin = activeConversationId.value;
   setup.form.verifying = true;
   setup.form.error = '';
   try {
-    part.output = await api<Record<string, unknown>>(`/api/apps/${encodeURIComponent(setup.appId)}/repository/verify`, {
+    const result = await api<Record<string, unknown>>(`/api/apps/${encodeURIComponent(setup.appId)}/repository/verify`, {
       method: 'POST',
       body: JSON.stringify({}),
     });
+    if (!authenticated.value || activeConversationId.value !== origin
+      || !messages.value.some((message) => message.parts.some((candidate) => candidate === part))) return;
+    part.output = result;
     await persistConversation();
-    await refreshDashboard();
+    await Promise.all([
+      refreshDashboard(),
+      activeConversationId.value === origin && repositorySetup(part)?.status === 'verified'
+        ? continueAfterInput(setup.appId)
+        : undefined,
+    ]);
   } catch (error) {
     setup.form.error = error instanceof Error ? error.message : 'HalfCloud still cannot access this repository using the deploy key.';
   } finally {
@@ -1482,7 +1491,7 @@ onBeforeUnmount(() => {
                        <strong>Repository access confirmed</strong>
                        <p>HalfCloud can now clone {{ repositorySetup(part)!.repository }} using the stored deploy key.</p>
                        <button
-                         v-if="!continuedRequestIds.has(repositorySetup(part)!.appId)"
+                          v-if="!repositorySetup(part)!.form.verifying && !continuedRequestIds.has(repositorySetup(part)!.appId)"
                          class="button primary"
                          type="button"
                          :disabled="chatBusy"
