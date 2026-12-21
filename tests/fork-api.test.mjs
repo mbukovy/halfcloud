@@ -59,10 +59,19 @@ test('deployment tokens survive restart, are bound to one recipe and cannot chan
   const { token: replacement } = await rotated.json();
   assert.equal((await deploy(token)).status, 401);
   assert.equal((await deploy(replacement)).status, 200);
-  deployFork.mock.mockImplementationOnce(async () => { throw new Error('test-only-value'); });
+  deployFork.mock.mockImplementationOnce(async (recipe, branch, id) => {
+    const now = new Date().toISOString();
+    store.recordDeployment({ id, recipeId: recipe.id, sourceAppId: recipe.sourceAppId, branch, startedAt: now, updatedAt: now,
+      status: 'failed', stage: 'building', step: 'building the preview image', service: 'web', reason: 'build_timeout' });
+    throw new Error('test-only-value');
+  });
   const failed = await deploy(replacement);
   assert.equal(failed.status, 502);
-  assert.doesNotMatch(await failed.text(), /test-only-value/);
+  const failure = await failed.json();
+  assert.doesNotMatch(JSON.stringify(failure), /test-only-value/);
+  assert.equal(failure.deploymentId, failed.headers.get('x-halfcloud-deployment-id'));
+  assert.equal(failure.stage, 'building');
+  assert.equal(failure.reason, 'build_timeout');
   assert.equal((await api(tokenPath, 'DELETE', {}, undefined, true)).status, 204);
   assert.equal((await deploy(replacement)).status, 401);
   const final = store.issueToken(recipe.id);

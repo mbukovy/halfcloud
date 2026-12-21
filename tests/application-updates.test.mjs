@@ -309,12 +309,22 @@ test('failed initialization removes only the incomplete preview and permits a cl
   const { applications, apps, recipe, runtime } = await previewFixture(t);
   const before = structuredClone(runtime.services);
   const original = runtime.runServiceInitializationCommand;
-  runtime.runServiceInitializationCommand = async (_, [cmd]) => { if (cmd === 'seed') throw new Error(secret); };
+  runtime.runServiceInitializationCommand = async (_, [cmd]) => {
+    if (cmd === 'seed') throw new Error(`password authentication failed: ${secret}`);
+  };
   await assert.rejects(applications.deployFork(recipe, 'feature/fail'), /seeding the database/);
   assert.equal((await apps.list()).length, 1);
   assert.deepEqual(runtime.services, before);
   assert.equal(runtime.deleteManagedVolume.mock.callCount(), 0);
   assert.equal(runtime.removeForkFiles.mock.callCount(), 1);
+  const [failure] = applications.forkRecipes.listDeployments({ recipeId: recipe.id, branch: 'feature/fail' });
+  assert.equal(failure.status, 'failed');
+  assert.equal(failure.stage, 'initializing');
+  assert.equal(failure.service, 'web');
+  assert.equal(failure.reason, 'database_authentication_failed');
+  assert.equal(failure.cleanup, 'completed');
+  assert.ok(failure.commit);
+  assert.ok(!JSON.stringify(failure).includes(secret));
   runtime.runServiceInitializationCommand = original;
   assert.equal((await applications.deployFork(recipe, 'feature/fail')).created, true);
 });

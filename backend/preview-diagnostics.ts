@@ -1,0 +1,55 @@
+import { GitRepositoryError } from './repositories.js';
+
+export interface PreviewDeployment {
+  id: string;
+  recipeId: string;
+  sourceAppId: string;
+  branch: string;
+  startedAt: string;
+  updatedAt: string;
+  status: 'running' | 'succeeded' | 'failed' | 'interrupted';
+  stage: 'preparing' | 'cloning' | 'building' | 'deploying' | 'initializing' | 'verifying' | 'finalizing';
+  step: string;
+  previewAppId?: string;
+  commit?: string;
+  service?: string;
+  reason?: string;
+  cleanup?: 'completed' | 'incomplete';
+}
+
+export type PreviewProgress = (changes: Partial<Omit<PreviewDeployment, 'id' | 'recipeId' | 'sourceAppId' | 'branch' | 'startedAt' | 'updatedAt'>>) => void;
+
+export class PreviewReadinessError extends Error {
+  constructor(readonly service: string, readonly containerId: string, detail: string) {
+    super(`${service}: ${detail}`);
+  }
+}
+
+// Docker, Git and application output may contain credentials. Only emit known
+// diagnostic categories, never the original error or container output.
+export function previewFailureReason(error: unknown, stage: PreviewDeployment['stage'], logs = ''): string {
+  if (!(error instanceof Error)) return `${stage}_failed`;
+  if (error instanceof GitRepositoryError) return error.code;
+  const detail = `${error.message}\n${logs}`;
+  if (/no space left on device/i.test(detail)) return 'disk_full';
+  if (/missing environment variable|environment variable .+ is (required|missing)|E_MISSING_ENV_VALUE|E_INVALID_ENV_VALUE/i.test(detail)) return 'invalid_environment';
+  if (/password authentication failed|28P01|pg_hba\.conf rejects connection/i.test(detail)) return 'database_authentication_failed';
+  if (/database .+ does not exist|3D000/i.test(detail)) return 'database_missing';
+  if (/permission denied (for database|to create database)|must be owner of (database|schema)/i.test(detail)) return 'database_permission_denied';
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(logs)) return 'dependency_unreachable';
+  if (/Application build timed out/i.test(detail)) return 'build_timeout';
+  if (/Initialization command timed out/i.test(detail)) return 'initialization_timeout';
+  if (/Initialization command failed with exit code/i.test(detail)) return 'initialization_exit_nonzero';
+  if (/manifest unknown|no matching manifest/i.test(detail)) return 'image_unavailable';
+  if (/failed to compute cache key.*not found|failed to calculate checksum.*not found/i.test(detail)) return 'build_context_file_missing';
+  if (/No public Service named|Invalid preview secret name/i.test(error.message)) return 'invalid_preview_environment_reference';
+  if (/source App is no longer available/i.test(error.message)) return 'source_app_unavailable';
+  if (/incomplete preview exists/i.test(error.message)) return 'incomplete_preview';
+  if (/preview Services or deployment settings have changed/i.test(error.message)) return 'preview_settings_changed';
+  if (/Public health check could not connect/i.test(error.message)) return 'public_health_check_unreachable';
+  if (/Application health check could not connect/i.test(error.message)) return 'application_health_check_unreachable';
+  if (/Public health check returned HTTP \d{3}/i.test(error.message)) return 'public_health_check_failed';
+  if (/Application health check returned HTTP \d{3}/i.test(error.message)) return 'application_health_check_failed';
+  if (/Service is not healthy and running/i.test(error.message)) return 'service_not_healthy';
+  return error.cause instanceof Error ? previewFailureReason(error.cause, stage, logs) : `${stage}_failed`;
+}

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { deploymentCommandSchema, type ServiceUpdateRecipe } from './repositories.js';
+import type { PreviewDeployment } from './preview-diagnostics.js';
 
 const serviceId = z.string().regex(/^service_[a-zA-Z0-9_-]{1,120}$/);
 export const defaultForkTtlHours = 24;
@@ -116,7 +117,17 @@ export class ForkRecipeStore {
       CREATE TABLE IF NOT EXISTS fork_recipes (
         id TEXT PRIMARY KEY, source_app_id TEXT NOT NULL, recipe TEXT NOT NULL,
         summary TEXT NOT NULL, token_hash TEXT UNIQUE
-      ) STRICT`);
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS preview_deployments (
+        id TEXT PRIMARY KEY,
+        recipe_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        summary TEXT NOT NULL
+      ) STRICT;
+      UPDATE preview_deployments
+      SET summary = json_set(summary, '$.status', 'interrupted')
+      WHERE json_extract(summary, '$.status') = 'running';`);
   }
 
   save(input: Omit<ForkRecipe, 'id'>) {
@@ -131,6 +142,26 @@ export class ForkRecipeStore {
   list() {
     return this.db.prepare('SELECT summary, token_hash IS NOT NULL AS active FROM fork_recipes ORDER BY rowid DESC').all()
       .map((row) => ({ ttlHours: defaultForkTtlHours, ...JSON.parse(String(row.summary)), hasToken: !!row.active }));
+  }
+
+  recordDeployment(attempt: PreviewDeployment) {
+    this.db.prepare(`INSERT INTO preview_deployments(id, recipe_id, branch, started_at, summary)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET summary = excluded.summary`)
+      .run(attempt.id, attempt.recipeId, attempt.branch, attempt.startedAt, JSON.stringify(attempt));
+    if (attempt.status !== 'running') {
+      this.db.exec(`DELETE FROM preview_deployments WHERE id IN (
+        SELECT id FROM preview_deployments WHERE json_extract(summary, '$.status') <> 'running'
+        ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET 100
+      )`);
+    }
+  }
+
+  listDeployments(filter: { id?: string; recipeId?: string; branch?: string }) {
+    return this.db.prepare(`SELECT summary FROM preview_deployments
+      WHERE (? IS NULL OR id = ?) AND (? IS NULL OR recipe_id = ?) AND (? IS NULL OR branch = ?)
+      ORDER BY started_at DESC, rowid DESC LIMIT 10`)
+      .all(filter.id ?? null, filter.id ?? null, filter.recipeId ?? null, filter.recipeId ?? null, filter.branch ?? null, filter.branch ?? null)
+      .map((row) => JSON.parse(String(row.summary)) as PreviewDeployment);
   }
 
   get(id: string): ForkRecipe {

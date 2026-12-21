@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import express, { type RequestHandler } from 'express';
 import { z } from 'zod';
 import { AppBusyError, type ApplicationService } from './applications.js';
@@ -21,13 +22,28 @@ export function deployBranch(apps: ApplicationService): RequestHandler {
       response.status(400).json({ error: 'Send only a valid Git branch name in the branch field' });
       return;
     }
+    const deploymentId = randomUUID();
+    response.set('X-HalfCloud-Deployment-Id', deploymentId);
     try {
-      response.json(await apps.deployFork(recipe, input.data.branch));
+      response.json(await apps.deployFork(recipe, input.data.branch, deploymentId));
     } catch (error) {
-      // Build output, runtime errors and repository details stay off the CI API.
-      if (error instanceof ForkError) response.status(error.status).json({ error: error.message });
-      else if (error instanceof AppBusyError) response.status(409).json({ error: 'Deployment in progress' });
-      else response.status(502).json({ error: 'Deployment failed. Check the App in HalfCloud.' });
+      if (error instanceof AppBusyError) {
+        response.removeHeader('X-HalfCloud-Deployment-Id');
+        response.status(409).json({ error: 'Deployment in progress' });
+        return;
+      }
+      // Expose only the safe diagnostic summary, never build/container output.
+      let attempt;
+      try {
+        [attempt] = store.listDeployments({ id: deploymentId });
+      } catch {
+        console.error(`[preview:${deploymentId}] Could not read deployment diagnostics`);
+      }
+      response.status(error instanceof ForkError ? error.status : 502).json({
+        error: error instanceof ForkError ? error.message : 'Deployment failed. Check preview deployment diagnostics in HalfCloud.',
+        deploymentId,
+        ...(attempt && { stage: attempt.stage, step: attempt.step, service: attempt.service, reason: attempt.reason, cleanup: attempt.cleanup }),
+      });
     }
   };
 }

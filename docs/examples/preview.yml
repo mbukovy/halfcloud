@@ -24,12 +24,30 @@ jobs:
           URL: ${{ vars.HALFCLOUD_URL }}
           TOKEN: ${{ secrets.HALFCLOUD_TOKEN }}
         run: |
+          response="$RUNNER_TEMP/halfcloud-preview.json"
+          headers="$RUNNER_TEMP/halfcloud-preview-headers.txt"
+          printf 'Requesting HalfCloud preview for branch %s\n' "$BRANCH"
+          curl_status=0
           jq -n --arg branch "$BRANCH" '{branch: $branch}' |
             curl --fail-with-body --silent --show-error \
               -H "Authorization: Bearer $TOKEN" \
               -H 'Content-Type: application/json' \
-              --output "$RUNNER_TEMP/halfcloud-preview.json" \
-              --data-binary @- "${URL%/}/api/deploy"
+              --dump-header "$headers" \
+              --output "$response" \
+              --write-out 'HalfCloud response: HTTP %{http_code} after %{time_total}s\n' \
+              --data-binary @- "${URL%/}/api/deploy" || curl_status=$?
+          if [ "$curl_status" -ne 0 ]; then
+            if [ -s "$headers" ]; then
+              awk 'tolower($1) == "x-halfcloud-deployment-id:" { sub(/\r$/, "", $2); if ($2 ~ /^[a-f0-9-]+$/ && length($2) == 36) print "HalfCloud deployment ID: " $2 }' "$headers"
+            fi
+            if [ -s "$response" ]; then
+              jq -c 'select(type == "object" and (.error | type) == "string") |
+                {error, deploymentId, stage, step, service, reason, cleanup} |
+                with_entries(select(.value | type == "string") | .value |= .[:300])' "$response" 2>/dev/null || true
+            fi
+            echo '::error::HalfCloud preview request failed. In HalfCloud chat, ask to inspect this preview deployment by ID or branch.'
+            exit "$curl_status"
+          fi
       - name: Comment on pull request
         env:
           GH_TOKEN: ${{ github.token }}
