@@ -33,7 +33,7 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/halfcloud-maintenance
+ReadWritePaths=/var/lib/halfcloud-maintenance /var/cache/apt /var/log -/run/log/journal -/var/lib/systemd/coredump
 RestrictAddressFamilies=AF_UNIX
 Restart=on-failure
 EOF

@@ -19,6 +19,46 @@ class MaintenanceTests(unittest.TestCase):
         self.state.stop()
         self.directory.cleanup()
 
+    def test_disk_operations_reject_unknown_targets_before_any_deletion(self):
+        with patch.object(worker, 'clean_disk') as clean:
+            for request in [{'operation': 'diskUsage', 'path': '/'},
+                            {'operation': 'cleanDisk', 'categories': ['journal', '/tmp']},
+                            {'operation': 'cleanDisk', 'categories': ['journal'], 'command': 'reboot'},
+                            {'operation': 'cleanDisk', 'categories': ['journal', 'journal']},
+                            {'operation': 'cleanDisk', 'categories': []}]:
+                with self.assertRaises(ValueError):
+                    worker.handle(request)
+            clean.assert_not_called()
+
+    def test_log_analysis_and_cleanup_preserve_live_logs_symlinks_and_other_files(self):
+        root = worker.STATE
+        for name in ['syslog', 'syslog.1', 'auth.log.2.gz', 'backup.1.gz', 'syslog.1.keep']:
+            (root / name).write_bytes(b'x' * 4096)
+        (root / 'kern.log.1').symlink_to(root / 'syslog')
+        (root / 'messages.1').mkdir()
+        with patch.object(worker, 'ARCHIVES', {'rotatedLogs': [(root, worker.LOG_ARCHIVES)]}), \
+                patch.object(worker.subprocess, 'run', return_value=worker.subprocess.CompletedProcess([], 0, b'8192\t/var/log\n')):
+            report = worker.handle({'operation': 'diskUsage'})
+            self.assertEqual(report['directoryBytes']['/var/log'], 8192)
+            self.assertTrue((root / 'syslog.1').exists())
+            self.assertEqual(report['categoryBytes']['rotatedLogs'], sum((root / f).stat().st_blocks * 512 for f in ['syslog.1', 'auth.log.2.gz']))
+            worker.handle({'operation': 'cleanDisk', 'categories': ['rotatedLogs']})
+        self.assertFalse((root / 'syslog.1').exists())
+        self.assertFalse((root / 'auth.log.2.gz').exists())
+        for name in ['syslog', 'kern.log.1', 'messages.1', 'backup.1.gz', 'syslog.1.keep']:
+            self.assertTrue((root / name).exists())
+
+    def test_disk_cleanup_respects_job_lock_and_reports_partial_failure(self):
+        request = {'operation': 'cleanDisk', 'categories': ['journal', 'aptCache']}
+        with patch.object(worker.subprocess, 'run', side_effect=[OSError(), None]) as run:
+            with (worker.STATE / 'job.lock').open('a') as lock:
+                worker.fcntl.flock(lock, worker.fcntl.LOCK_EX)
+                self.assertEqual(worker.handle(request)['results']['journal'], 'maintenance busy')
+                run.assert_not_called()
+            self.assertEqual(worker.handle(request)['results'], {'journal': 'failed', 'aptCache': 'completed'})
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/apt-get', 'clean'])
+        self.assertEqual(worker.status()['history'][0]['action'], 'disk-cleanup')
+
     def test_policy_is_opt_in_and_requests_cannot_select_commands(self):
         self.assertFalse(worker.handle({'operation': 'status'})['automaticSecurityUpdates'])
         for request in [{'operation': 'setPolicy', 'enabled': 'true'},

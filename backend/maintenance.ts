@@ -13,18 +13,23 @@ const statusSchema = z.object({
   history: z.array(z.object({ at: z.string(), action: z.string(), result: z.string() })).max(50),
 });
 
+export const hostCategory = z.enum(['journal', 'rotatedLogs', 'aptCache', 'coreDumps']);
+const bytes = z.number().int().nonnegative().nullable();
+const diskSchema = z.object({ directoryBytes: z.record(z.string(), bytes), categoryBytes: z.record(hostCategory, bytes) });
+const cleanupSchema = z.object({ results: z.partialRecord(hostCategory, z.enum(['completed', 'failed', 'maintenance busy'])) });
+
 export class MaintenanceService {
   constructor(private readonly socketPath = '/run/halfcloud-maintenance.sock') {}
 
-  private request(input: { operation: 'status' } | { operation: 'setPolicy'; enabled: boolean }) {
-    return new Promise<z.infer<typeof statusSchema>>((resolve, reject) => {
+  private request<T>(input: object, schema: z.ZodType<T>, timeout = 5000) {
+    return new Promise<T>((resolve, reject) => {
       const socket = createConnection(this.socketPath);
       let output = '';
       const fail = () => {
         socket.destroy();
         reject(new Error('VPS maintenance service unavailable. Run the HalfCloud updater to install it, or check halfcloud-maintenance.socket.'));
       };
-      socket.setTimeout(5000, fail);
+      socket.setTimeout(timeout, fail);
       socket.on('error', fail);
       socket.on('connect', () => socket.write(`${JSON.stringify(input)}\n`));
       socket.on('data', (chunk) => {
@@ -33,7 +38,9 @@ export class MaintenanceService {
         if (!output.includes('\n')) return;
         socket.destroy();
         try {
-          resolve(statusSchema.parse(JSON.parse(output.trim())));
+          const result = JSON.parse(output.trim());
+          if (result?.error === 'Disk maintenance busy') return reject(new Error(result.error));
+          resolve(schema.parse(result));
         } catch {
           fail();
         }
@@ -44,14 +51,22 @@ export class MaintenanceService {
 
   async getStatus() {
     try {
-      return await this.request({ operation: 'status' });
+      return await this.request({ operation: 'status' }, statusSchema);
     } catch (error) {
       return { available: false as const, error: (error as Error).message };
     }
   }
 
   setPolicy(enabled: boolean) {
-    return this.request({ operation: 'setPolicy', enabled: z.boolean().parse(enabled) });
+    return this.request({ operation: 'setPolicy', enabled: z.boolean().parse(enabled) }, statusSchema);
+  }
+
+  diskUsage() {
+    return this.request({ operation: 'diskUsage' }, diskSchema, 45000);
+  }
+
+  cleanDisk(categories: z.infer<typeof hostCategory>[]) {
+    return this.request({ operation: 'cleanDisk', categories: hostCategory.array().nonempty().parse(categories) }, cleanupSchema, 100000);
   }
 }
 

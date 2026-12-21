@@ -1056,6 +1056,32 @@ export class DockerService {
     return { images: unused, totalSize: unused.reduce((total, image) => total + image.size, 0) };
   }
 
+  async diskUsage() {
+    const data = await this.docker.df();
+    const sum = (items: Record<string, number>[] | null, key: string) =>
+      (items ?? []).reduce((total, item) => total + Math.max(0, item[key] ?? 0), 0);
+    return {
+      imageLayerBytes: data.LayersSize,
+      containerWritableBytes: sum(data.Containers, 'SizeRw'),
+      volumeBytes: sum(data.Volumes?.map((v: { UsageData: object }) => v.UsageData).filter(Boolean), 'Size'),
+      unusedBuildCacheBytes: sum(data.BuildCache?.filter((entry: { InUse: boolean }) => !entry.InUse), 'Size'),
+    };
+  }
+
+  pruneBuildCache() {
+    // dockerode's pruneBuilder drops the all flag, leaving non-dangling cache behind.
+    return new Promise<{ spaceReclaimed: number }>((resolve, reject) => {
+      this.docker.modem.dial({ path: '/build/prune?', method: 'POST', options: { _query: { all: true } },
+        statusCodes: { 200: true, 500: 'Build cache cleanup failed' } }, (error, result) => {
+        if (error) return reject(error);
+        if (!result || !('SpaceReclaimed' in result) || typeof result.SpaceReclaimed !== 'number') {
+          return reject(new Error('Docker did not report reclaimed space'));
+        }
+        resolve({ spaceReclaimed: result.SpaceReclaimed });
+      });
+    });
+  }
+
   async pruneUnusedImages() {
     const result = await this.docker.pruneImages({ filters: { dangling: ['false'] } });
     return {

@@ -55,6 +55,7 @@ function date(value: string) {
   return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 const actions: Record<string, string> = {
+  'disk-cleanup': 'Disk cleanup',
   refresh: 'Update check', 'security-patches': 'Security updates', 'automatic-security-updates': 'Automatic installation',
 };
 async function refresh() {

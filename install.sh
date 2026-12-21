@@ -173,6 +173,7 @@ ${hostname} {
 }
 EOF
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+install -D -o root -g root -m 644 "${temporary_dir}/halfcloud-main/host/halfcloud-cache.conf" /etc/systemd/system/halfcloud.service.d/halfcloud-cache.conf
 systemctl daemon-reload
 systemctl enable caddy
 if ! systemctl restart caddy; then

@@ -34,9 +34,15 @@ Package holds, APT preferences, repository access, dependency constraints, and n
 
 Existing Ubuntu or provider-managed automatic updates operate independently. Turning off HalfCloud's patch policy does not disable them. The maintenance installer installs `unattended-upgrades` and its dependencies; distro package defaults still apply. HalfCloud's security-only configuration is used only by its own worker.
 
+## On-demand disk cleanup
+
+Ask **“What is using disk space?”** for a read-only breakdown, or **“Free as much disk space as possible”** to review a cleanup in chat. Directory totals include subdirectories and Docker layers can be shared. Compare available bytes on each filesystem before and after cleanup for the actual change.
+
+The approval lists the selected categories. Maximum cleanup can rotate and vacuum the system journal, erase numbered system log archives (including authentication and package logs) and systemd crash dumps, clear APT and HalfCloud npm downloads, and prune unused Docker build cache and images. Diagnostic history is permanently lost. Ask for **“caches only”** to keep logs and images. Cleanup does not remove installed packages, Apps, repositories, backups or volumes. Unused volumes may contain irreplaceable data and require separate, explicit requests. Host cleanup is skipped while the daily job holds the maintenance lock.
+
 ## Architecture and history
 
-The control plane stays unprivileged. A separate root-owned socket service accepts only status requests and a boolean automatic-patching setting over `/run/halfcloud-maintenance.sock`. The socket is accessible to `halfcloudrunner`, and the service additionally verifies the connecting process's UID. It accepts no shell commands, package names, file paths, firewall rules, or reboot requests.
+The control plane stays unprivileged. A separate root-owned socket service accepts status requests, a boolean automatic-patching setting, disk usage queries and fixed host cleanup categories over `/run/halfcloud-maintenance.sock`. The socket is accessible to `halfcloudrunner`, and the service additionally verifies the connecting process's UID. It accepts no shell commands, package names, file paths, firewall rules, or reboot requests.
 
 The daily worker uses fixed commands and arguments, and shares a metadata lock with the socket service. Scripts and patch configuration live in `/usr/local/lib/halfcloud-maintenance`, owned by root. Policy, last successful counts, and the most recent 50 job/policy events live in `/var/lib/halfcloud-maintenance`, readable only by root. The dashboard displays the latest 15 events. Package-manager output stays in host logs rather than entering chat.
 

@@ -67,6 +67,8 @@ rm -f /run/halfcloud-maintenance.sock
 rm -rf /usr/local/lib/halfcloud-maintenance /var/lib/halfcloud-maintenance
 systemctl disable --now halfcloud.service >/dev/null 2>&1 || true
 rm -f /etc/systemd/system/halfcloud.service
+rm -f /etc/systemd/system/halfcloud.service.d/halfcloud-cache.conf
+rmdir --ignore-fail-on-non-empty /etc/systemd/system/halfcloud.service.d 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/halfcloud.service
 rm -f /run/lock/halfcloud-update.lock
 systemctl daemon-reload

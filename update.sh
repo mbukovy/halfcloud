@@ -96,6 +96,8 @@ switched=true
 mv "${staging_dir}" "${INSTALL_DIR}"
 chown -R "${HALFCLOUD_USER}:${HALFCLOUD_USER}" "${INSTALL_DIR}"
 
+install -D -o root -g root -m 644 "${temporary_dir}/host/halfcloud-cache.conf" /etc/systemd/system/halfcloud.service.d/halfcloud-cache.conf
+systemctl daemon-reload
 systemctl start halfcloud.service
 healthy=false
 for _ in {1..30}; do

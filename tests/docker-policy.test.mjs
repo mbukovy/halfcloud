@@ -286,6 +286,23 @@ test('lists only images unused by running or stopped containers', async () => {
   assert.equal(result.totalSize, 300);
 });
 
+test('disk analysis excludes busy build cache and cleanup asks Docker for all unused build cache', async () => {
+  const service = Object.create(DockerService.prototype);
+  service.docker = {
+    async df() {
+      return { LayersSize: 10, Containers: [{ SizeRw: 20 }], Volumes: [{ UsageData: { Size: 30 } }],
+        BuildCache: [{ Size: 40, InUse: true }, { Size: 50, InUse: false }] };
+    },
+    modem: { dial(options, callback) {
+      assert.equal(options.path, '/build/prune?');
+      assert.equal(options.options._query.all, true);
+      callback(null, { SpaceReclaimed: 35 });
+    } },
+  };
+  assert.deepEqual(await service.diskUsage(), { imageLayerBytes: 10, containerWritableBytes: 20, volumeBytes: 30, unusedBuildCacheBytes: 50 });
+  assert.deepEqual(await service.pruneBuildCache(), { spaceReclaimed: 35 });
+});
+
 test('prunes all images not referenced by an existing container', async () => {
   let pruneOptions;
   const service = Object.create(DockerService.prototype);

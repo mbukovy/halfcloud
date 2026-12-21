@@ -1262,6 +1262,8 @@ export class ApplicationService {
   inspectManagedVolume(volumeName: string) { return this.docker.inspectManagedVolume(volumeName); }
   deleteManagedVolume(volumeName: string) { return this.docker.deleteManagedVolume(volumeName); }
   deleteUnusedVolume(volumeName: string) { return this.docker.deleteUnusedVolume(volumeName); }
+  diskUsage() { return this.docker.diskUsage(); }
+  pruneBuildCache() { return this.docker.pruneBuildCache(); }
   async listUnusedImages() {
     const protectedIds = await this.pendingUpdateImageIds();
     const result = await this.docker.listUnusedImages();

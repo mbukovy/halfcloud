@@ -339,6 +339,7 @@ function toolLabel(part: Record<string, unknown>) {
     listManagedVolumes: 'Inspecting managed storage', listDockerVolumes: 'Inspecting all storage', inspectManagedVolume: 'Inspecting managed volume',
     reconcileManagedVolume: 'Reconciling managed volume', deleteManagedVolume: 'Deleting managed volume', deleteUnusedVolume: 'Deleting unused volume',
     listUnusedImages: 'Finding removable software', pruneUnusedImages: 'Removing unused software',
+    analyzeServerDisk: 'Analyzing server disk usage', cleanServerDisk: 'Freeing server disk space',
     repairStorageOwnership: 'Repairing storage ownership', addServiceStorage: 'Adding persistent storage', addServiceConfigurationFile: 'Preparing configuration file',
     listServiceDomains: 'Inspecting service domains', addServiceDomain: 'Adding service domain',
     removeServiceDomain: 'Removing service domain', setPrimaryServiceDomain: 'Changing primary domain',
@@ -584,6 +585,18 @@ function toolDetails(part: Record<string, unknown>) {
     const match = apps.value.flatMap((app) => app.services.flatMap((service) => service.domains)).find((domain) => domain.id === input.routeId);
     details.push({ text: `Route: ${match?.hostname ?? input.routeId}` });
   }
+  if (name === 'cleanServerDisk' && Array.isArray(input?.categories)) {
+    const labels: Record<string, string> = {
+      journal: 'System journal: rotate and erase existing history',
+      rotatedLogs: 'Archived system logs, including sign-in and package history',
+      coreDumps: 'System crash dumps', aptCache: 'Downloaded Ubuntu packages',
+      npmCache: 'HalfCloud npm download cache', buildCache: 'All unused Docker build cache',
+      unusedImages: 'All software images unused by existing containers',
+    };
+    for (const key of new Set(input.categories)) {
+      if (typeof key === 'string' && Object.hasOwn(labels, key)) details.push({ text: labels[key] });
+    }
+  }
   if (name === 'pruneUnusedImages') details.push({ text: 'Software: all images unused by existing Apps' });
   if (name === 'listUnusedImages' && Array.isArray(output?.images)) details.push({ text: `Found ${output.images.length} unused software image${output.images.length === 1 ? '' : 's'}` });
   if (name === 'listApps' && Array.isArray(part.output)) details.push({ text: `Found ${part.output.length} App${part.output.length === 1 ? '' : 's'}` });
@@ -674,6 +687,7 @@ function approvalRequest(part: Record<string, unknown>) {
 function approvalCopy(part: Record<string, unknown>) {
   const name = toolName(part);
   const targets = toolDetails(part).map((detail) => detail.text);
+  if (name === 'cleanServerDisk') return { title: 'Free disk space on this server?', detail: 'The listed items will be permanently deleted. Apps and volumes are kept. Future builds may take longer.', targets };
   if (name === 'deleteManagedVolume') return { title: 'Delete this volume permanently?', detail: 'All data in this managed volume will be permanently removed.', targets };
   if (name === 'deleteUnusedVolume') return { title: 'Delete this unused volume permanently?', detail: 'All data in this volume will be permanently removed. Unlabeled volumes may not have been created by HalfCloud.', targets };
   if (name === 'pruneUnusedImages') return { title: 'Remove all unused software?', detail: 'Apps and saved data will remain. Removed software will be downloaded again if it is needed later.', targets };

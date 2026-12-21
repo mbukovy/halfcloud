@@ -6,6 +6,19 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { MaintenanceService } from '../dist/backend/maintenance.js';
+import { cleanDisk, cleanupInput } from '../dist/backend/disk.js';
+
+test('cleanup continues after protected image refusal and measures available space', async () => {
+  assert.throws(() => cleanupInput.parse({ categories: ['unusedVolumes'] }));
+  assert.throws(() => cleanupInput.parse({ categories: ['journal'], path: '/var' }));
+  const report = await cleanDisk({
+    async pruneUnusedImages() { throw new Error('Update needs recovery'); },
+    async pruneBuildCache() { return { spaceReclaimed: 128 }; },
+  }, { categories: ['unusedImages', 'buildCache'] });
+  assert.deepEqual(report.results, { unusedImages: { error: 'Update needs recovery' }, buildCache: { spaceReclaimed: 128 } });
+  assert.ok(report.before[0].availableBytes >= 0);
+  assert.ok(report.after[0].availableBytes >= 0);
+});
 
 test('host maintenance policy, failure handling and security-only configuration', () => {
   execFileSync('/usr/bin/python3', ['-B', 'tests/maintenance-host.test.py'], { stdio: 'pipe' });
