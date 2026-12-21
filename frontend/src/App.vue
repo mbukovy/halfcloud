@@ -6,6 +6,7 @@ import { api, safeGitHubWebhookSetup, type GitHubWebhookSetup as GitHubWebhookSe
 import GitHubWebhookSetup from './components/GitHubWebhookSetup.vue';
 import ForkRecipes from './components/ForkRecipes.vue';
 import ServerMaintenance from './components/ServerMaintenance.vue';
+import DashboardDialog from './components/DashboardDialog.vue';
 import { useTheme } from './theme';
 
 const { theme, toggleTheme } = useTheme();
@@ -1736,44 +1737,53 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <div v-if="settingsOpen" class="modal-backdrop" @click.self="settingsOpen = false" @keydown.esc="settingsOpen = false">
-      <section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <button class="modal-close" aria-label="Close settings" @click="settingsOpen = false">×</button>
-        <h2 id="settings-title">Settings</h2>
+    <DashboardDialog v-if="settingsOpen" id="settings" class="settings-modal" title="Settings" close-label="Close settings" @close="settingsOpen = false">
+      <template #icon>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m9.5 4 .6-2h3.8l.6 2 2.9 1.7 2-.5 1.9 3.3-1.5 1.6v3.8l1.5 1.6-1.9 3.3-2-.5-2.9 1.7-.6 2h-3.8l-.6-2-2.9-1.7-2 .5-1.9-3.3 1.5-1.6v-3.8L2.7 8.5l1.9-3.3 2 .5Z"/></svg>
+      </template>
+      <template #navigation>
         <div class="settings-tabs">
-          <button :aria-pressed="settingsTab === 'ai'" @click="settingsTab = 'ai'">AI Settings</button>
-          <button :aria-pressed="settingsTab === 'api'" @click="settingsTab = 'api'">API access</button>
+          <button :aria-pressed="settingsTab === 'ai'" @click="settingsTab = 'ai'">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 4 2.4 6.6L19 13l-6.6 2.4L10 22l-2.4-6.6L1 13l6.6-2.4ZM19 2v6m-3-3h6"/></svg>AI Settings
+          </button>
+          <button :aria-pressed="settingsTab === 'api'" @click="settingsTab = 'api'">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 7-5 5 5 5m12-10 5 5-5 5M14 4l-4 16"/></svg>API access
+          </button>
         </div>
+      </template>
+      <section :key="settingsTab === 'ai' ? settingsStage : 'api'" class="settings-content">
         <ForkRecipes v-if="settingsTab === 'api'" :apps="apps" :initial-source="forkSource" @deployed="refreshDashboard" />
         <template v-else-if="settingsStage === 'summary' && settings?.configured">
-          <h3>AI provider</h3>
           <div class="provider-summary">
-            <img v-if="activeProvider" :src="activeProvider.icon" alt="" @error="($event.target as HTMLImageElement).hidden = true">
-            <div><span>Provider</span><strong>{{ activeProvider?.label }}</strong></div>
-            <div><span>Model</span><strong>{{ settings.model }}</strong></div>
-            <div><span>Status</span><strong class="connected"><i></i> Connected</strong></div>
-            <div><span>API key</span><strong>••••••••••••</strong></div>
-          </div>
-          <div class="verification-list">
-            <span>✓ Connection verified</span>
-            <span v-if="settings.capabilities?.streaming">✓ Streaming supported</span>
-            <span v-if="settings.capabilities?.tools">✓ Tool calling supported</span>
+            <div class="provider-heading">
+              <img v-if="activeProvider" :src="activeProvider.icon" alt="" @error="($event.target as HTMLImageElement).hidden = true">
+              <h3>{{ activeProvider?.label ?? settings.provider }}</h3>
+              <span class="connection-badge">Connected</span>
+            </div>
+            <dl>
+              <div><dt>Model</dt><dd>{{ settings.model }}</dd></div>
+              <div><dt>API key</dt><dd>••••••••••••</dd></div>
+            </dl>
+            <div v-if="settings.capabilities?.streaming || settings.capabilities?.tools" class="verification-list">
+              <span v-if="settings.capabilities?.streaming">Streaming</span>
+              <span v-if="settings.capabilities?.tools">Tool calling</span>
+            </div>
           </div>
           <div class="settings-actions">
-            <button v-if="activeProvider" class="button" type="button" @click="chooseProvider(activeProvider)">Change model or key</button>
             <button class="button" type="button" @click="settingsStage = 'picker'">Change provider</button>
-            <button class="button primary" type="button" @click="settingsOpen = false">Continue</button>
+            <button v-if="activeProvider" class="button primary" type="button" @click="chooseProvider(activeProvider)">Change model or key</button>
           </div>
         </template>
 
         <template v-else-if="settingsStage === 'picker'">
+          <button v-if="settings?.configured" class="settings-back" type="button" @click="settingsStage = 'summary'">← Current provider</button>
           <h3>Choose your AI provider</h3>
-          <p>Your provider powers the HalfCloud operator. You can change it later without reinstalling.</p>
+          <p>You can switch providers at any time.</p>
           <div class="provider-grid">
             <div v-for="provider in providers" :key="provider.id" class="provider-card">
-              <button type="button" @click="chooseProvider(provider)">
+              <button type="button" :class="{ current: settings?.provider === provider.id }" @click="chooseProvider(provider)">
                 <span class="provider-icon-shell">
-                  <img :src="provider.icon" :alt="`${provider.label} icon`" @error="($event.target as HTMLImageElement).hidden = true">
+                  <img :src="provider.icon" alt="" @error="($event.target as HTMLImageElement).hidden = true">
                 </span>
                 <span class="provider-copy">
                   <strong>{{ provider.label }}</strong>
@@ -1786,7 +1796,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <button class="settings-back" type="button" @click="settingsStage = 'picker'">← All providers</button>
           <h3>{{ selectedProvider?.label }}</h3>
-          <p>The API key stays on this VPS. It is never returned to the browser or exposed to the agent.</p>
+          <p>HalfCloud stores your key on this server and keeps it hidden from the AI operator.</p>
           <form @submit.prevent="saveSettings">
             <template v-if="selectedProvider?.requiresEndpoint">
               <label for="endpoint">Endpoint</label>
@@ -1812,14 +1822,14 @@ onBeforeUnmount(() => {
                 <label for="custom-model">Model ID</label>
                 <input id="custom-model" v-model.trim="settingsForm.customModel" autocomplete="off" placeholder="Provider model ID" required>
               </template>
-              <div class="compatibility-note"><span>Next check</span><strong>Streaming and tool calling</strong><p>The active configuration changes only after this model passes both checks.</p></div>
+              <p class="compatibility-note">HalfCloud will verify streaming and tool calling before switching models.</p>
             </template>
             <p v-if="settingsError" class="form-error">{{ settingsError }}</p>
             <button v-if="credentialsVerified" class="button primary wide" :disabled="savingSettings || !selectedModel" type="submit">{{ savingSettings ? 'Verifying model…' : 'Verify model and save' }}</button>
           </form>
         </template>
       </section>
-    </div>
+    </DashboardDialog>
 
     <div v-if="logs" class="modal-backdrop" @click.self="logs = null">
       <section class="modal logs-modal">

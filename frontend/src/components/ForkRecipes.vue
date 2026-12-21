@@ -149,7 +149,7 @@ function deleteRecipe() {
 <template>
   <section class="forks">
     <h3>Branch previews</h3>
-    <p>Save a fork recipe, then deploy any branch by name. Each branch gets its own App. Deploying it again updates that preview.</p>
+    <p>Save a recipe to deploy branches from here or through GitHub Actions. Each branch gets its own preview.</p>
     <fieldset :disabled="!!busy">
       <label for="recipe">Fork recipe</label>
       <select id="recipe" :value="recipeId" @change="selectRecipe(($event.target as HTMLSelectElement).value)">
@@ -157,14 +157,20 @@ function deleteRecipe() {
         <option v-for="r in recipes" :key="r.id" :value="r.id">{{ r.name }} · {{ apps.find((app) => app.id === r.sourceAppId)?.name }}</option>
       </select>
       <template v-if="recipe">
-        <p>{{ recipe.services.join(' · ') }} · {{ recipe.seeded ? 'Seed on first deploy' : 'No seed' }} · Expires after {{ recipe.ttlHours }}h</p>
+        <div class="recipe-tags">
+          <span v-for="service in recipe.services" :key="service">{{ service }}</span>
+          <span>{{ recipe.seeded ? 'Seed on first deploy' : 'No seed' }}</span>
+          <span>Expires after {{ recipe.ttlHours }}h</span>
+        </div>
         <form class="inline" @submit.prevent="run('Deploying…', deploy)">
           <input v-model.trim="branch" required maxlength="200" placeholder="feature/my-branch" aria-label="Git branch">
           <button class="button primary" :disabled="!branch">Deploy branch</button>
         </form>
         <div class="token-panel">
-          <strong>Bearer token · {{ recipe.hasToken ? 'Active' : 'Off' }}</strong>
-          <p>Grants deployment access to this recipe only. Send <code>{"branch":"feature/demo"}</code> to <code>POST {{ origin }}/api/deploy</code>.</p>
+          <div class="token-heading"><strong>Bearer token</strong><span :class="{ 'connection-badge': recipe.hasToken }">{{ recipe.hasToken ? 'Active' : 'Off' }}</span></div>
+          <p>This token can only deploy branches with this recipe.</p>
+          <pre>POST {{ origin }}/api/deploy
+{"branch":"feature/demo"}</pre>
           <div class="inline">
             <button class="button" @click="changeToken(true)">{{ recipe.hasToken ? 'Rotate token' : 'Create token' }}</button>
             <button v-if="recipe.hasToken" class="button danger" @click="changeToken(false)">Revoke</button>
@@ -187,14 +193,15 @@ function deleteRecipe() {
         <select id="source" :value="sourceId" @change="selectSource(($event.target as HTMLSelectElement).value)">
           <option v-for="app in sources" :key="app.id" :value="app.id">{{ app.name }}</option>
         </select>
-        <label for="recipe-name">Recipe name</label>
-        <input id="recipe-name" v-model.trim="name" required maxlength="64">
-        <label for="preview-lifetime">Preview lifetime (hours)</label>
-        <input id="preview-lifetime" v-model.number="ttlHours" type="number" min="1" max="720" step="1" required>
+        <div class="recipe-fields">
+          <div><label for="recipe-name">Recipe name</label>
+          <input id="recipe-name" v-model.trim="name" required maxlength="64"></div>
+          <div><label for="preview-lifetime">Preview lifetime (hours)</label>
+          <input id="preview-lifetime" v-model.number="ttlHours" type="number" min="1" max="720" step="1" required></div>
+        </div>
         <p>Each successful deploy resets the timer. Expiration removes the preview and its data.</p>
         <h4>Services</h4>
         <p>Choose at least one Git Service. Storage starts empty. Published web ports get new public URLs.</p>
-        <p>Set preview variables as <code>KEY=value</code>, one per line. Use <code v-pre>{{secret:db}}</code> for a shared per-preview password or <code v-pre>{{url:web}}</code> for the web URL. Branch code can read these values.</p>
         <div v-for="s in source?.services" :key="s.serviceId" class="service">
           <label class="custom-model-toggle">
             <input v-model="selected" type="checkbox" :value="s.serviceId" @change="seedService === s.serviceId && (seedService = '')">
@@ -202,6 +209,7 @@ function deleteRecipe() {
           </label>
           <details v-if="selected.includes(s.serviceId)">
             <summary>Preview environment {{ environments[s.serviceId] ? '· configured' : '' }}</summary>
+            <p>Enter one <code>KEY=value</code> per line. Use <code v-pre>{{secret:db}}</code> for a shared per-preview password or <code v-pre>{{url:web}}</code> for the web URL. Branch code can read these values.</p>
             <textarea v-model="environments[s.serviceId]" rows="3" spellcheck="false" :aria-label="`${s.name} preview variables`" placeholder="NODE_ENV=staging"></textarea>
             <button v-if="!environments[s.serviceId]" type="button" class="text-button" @click="importValues(s)">Import unprotected values</button>
           </details>
@@ -229,23 +237,30 @@ function deleteRecipe() {
 
 <style scoped>
 .forks { font-size: 13px; overflow-wrap: anywhere; }
-h3 { font-size: 18px; }
-h4 { margin: 20px 0 0; }
+h4 { margin: 20px 0 0; font-size: 15px; }
 fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
-p { line-height: 1.55; color: var(--muted); margin: 8px 0; }
+p { line-height: 1.55; color: var(--text-secondary); margin: 6px 0; }
 .form-error, .danger { color: var(--danger); }
-label { margin-top: 18px; }
-input, select, textarea { padding: 11px; }
+.recipe-fields { display: grid; grid-template-columns: minmax(0, 1fr) 165px; gap: 14px; }
+.recipe-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 18px; }
+.recipe-tags span { border: 1px solid var(--line); background: var(--surface); border-radius: 16px; padding: 3px 9px; color: var(--text-secondary); font-size: 12px; }
+.token-heading { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
 pre, textarea, #token { font: 11px/1.6 'DM Mono', monospace; }
 textarea { resize: vertical; margin: 10px 0; }
-.service, .token-panel { margin-top: 9px; padding: 12px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); }
-.service label { margin: 0; font-size: 12px; }
+.service, .token-panel { margin-top: 9px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.token-panel { margin-top: 20px; }
+.service label { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.service label strong { color: var(--ink); }
+.service input { flex: none; }
 .service details { margin: 8px 0 0 24px; font-size: 12px; }
 details { margin: 16px 0; }
-summary { cursor: pointer; color: var(--text-action); }
-pre { background: var(--field); padding: 12px; overflow: auto; }
+summary { cursor: pointer; color: var(--text-action); font-weight: 600; }
+pre { background: var(--surface-subtle); padding: 12px; overflow: auto; border-radius: 9px; }
+.token-panel pre { white-space: pre-wrap; }
+.token-panel .inline { margin-bottom: 0; }
 .inline { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .inline input { flex: 1 1 180px; }
 .button { padding: 11px 15px; }
 a { display: block; color: var(--domain-link); }
+@media (max-width: 480px) { .recipe-fields { grid-template-columns: 1fr; gap: 0; } }
 </style>

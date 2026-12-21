@@ -13,7 +13,7 @@ Select the **bell** next to the theme button in the dashboard header to open **V
 
 An amber dot marks pending security updates, a required restart, or a problem checking the server. If Ubuntu needs a restart, instructions appear at the top of the popup.
 
-Choose **Turn on automatic security updates**, review the service-restart implications, and confirm. HalfCloud's setting starts disabled. You can also ask the AI:
+Select the **Automatic security updates** switch, review the service-restart implications, and choose **Turn on**. HalfCloud's setting starts disabled. You can also ask the AI:
 
 - `Does my VPS need security updates?`
 - `Enable automatic OS security updates`
