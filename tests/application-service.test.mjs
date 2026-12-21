@@ -219,6 +219,72 @@ test('deleting a private Git App removes credentials before metadata and returns
   await assert.rejects(apps.get(app.id), /was not found/);
 });
 
+test('validates the branch before creating an App and retries a legacy failed clone in place', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'halfcloud-clone-retry-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const apps = new AppStore(directory);
+  const repositoriesDir = path.join(directory, 'repositories');
+  const repositoryUrl = 'https://github.com/example/project';
+  const commit = 'a'.repeat(40);
+  const git = t.mock.fn(async (args, cwd) => {
+    if (args.includes('clone')) {
+      assert.equal(args.includes('--branch'), false);
+      const checkout = path.join(cwd, 'repository');
+      await mkdir(checkout);
+      await writeFile(path.join(checkout, 'Dockerfile'), 'FROM scratch\n');
+      return { stdout: '', stderr: '' };
+    }
+    return { stdout: args.includes('symbolic-ref') ? 'develop\n' : `${commit}\n`, stderr: '' };
+  });
+  const repositories = new RepositoryService(apps, repositoriesDir, async () => [{ address: '8.8.8.8' }], git);
+  const runtime = new FakeDocker();
+  const applications = new ApplicationService(runtime, undefined, undefined, undefined, undefined, undefined, apps, repositories);
+
+  for (const url of [repositoryUrl, 'git@github.com:example/project.git']) {
+    await assert.rejects(applications.createGitApp({ name: 'Project', repositoryUrl: url, branch: 'HEAD' }), { code: 'invalid_branch' });
+  }
+  assert.deepEqual(await apps.list(), []);
+  assert.equal(git.mock.callCount(), 0);
+
+  const legacy = await apps.create('Project', {
+    source: { type: 'git', url: repositoryUrl, branch: 'HEAD' },
+    deployment: { status: 'failed', stage: 'failed', errorCode: 'clone_failed', updatedAt: new Date().toISOString() },
+  });
+  const checkout = path.join(repositoriesDir, legacy.id, 'repository');
+  await mkdir(checkout, { recursive: true });
+  await assert.rejects(applications.retryGitAppClone(legacy.id), /Only an App that has not cloned/);
+  assert.equal((await apps.get(legacy.id)).source.branch, 'HEAD');
+  await rm(checkout, { recursive: true });
+
+  const result = await applications.retryGitAppClone(legacy.name);
+  assert.equal(result.appId, legacy.id);
+  assert.equal(result.source.branch, 'develop');
+  assert.equal(result.source.resolvedCommit, commit);
+  assert.equal(result.inspection.files.find((file) => file.path === 'Dockerfile')?.content, 'FROM scratch\n');
+  assert.equal((await apps.get(legacy.id)).deployment.stage, 'planning');
+  assert.equal((await apps.list()).length, 1);
+  await assert.rejects(applications.retryGitAppClone(legacy.id, 'main'), /Only an App that has not cloned/);
+});
+
+test('clears an invalid private branch while keeping the pending deploy key', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'halfcloud-private-clone-retry-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const apps = new AppStore(directory);
+  const repositories = new RepositoryService(apps, path.join(directory, 'repositories'));
+  const applications = new ApplicationService(new FakeDocker(), undefined, undefined, undefined, undefined, undefined, apps, repositories);
+  const legacy = await apps.create('Private Project', {
+    source: { type: 'git', url: 'https://github.com/example/project', branch: 'HEAD' },
+  });
+  const setup = await repositories.preparePrivateAccess(legacy.id);
+  const result = await applications.retryGitAppClone(legacy.id);
+
+  assert.equal(result.appId, legacy.id);
+  assert.equal(result.source.branch, undefined);
+  assert.equal(result.repositorySetup.status, 'pending');
+  assert.equal(result.repositorySetup.publicKey, setup.publicKey);
+  assert.equal((await apps.get(legacy.id)).deployment.stage, 'awaiting_deploy_key');
+});
+
 async function repositoryFixture(t) {
   const directory = await mkdtemp(path.join(tmpdir(), 'halfcloud-repository-app-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

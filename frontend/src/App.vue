@@ -323,7 +323,7 @@ function toolGroupDetails(parts: Record<string, unknown>[]) {
 
 function toolLabel(part: Record<string, unknown>) {
   const name = toolName(part);
-  if ((name === 'createApp' || name === 'addService' || name === 'createGitApp' || name === 'buildRepositoryImage' || name === 'updateGitApp') && toolState(part) === 'working') {
+  if (['createApp', 'addService', 'createGitApp', 'retryGitAppClone', 'resumePrivateGitApp', 'buildRepositoryImage', 'updateGitApp'].includes(name) && toolState(part) === 'working') {
     if (agentStatus.value?.phase === 'pulling-image') return `Pulling ${agentStatus.value.image}`;
     if (agentStatus.value?.phase === 'activity') return agentStatus.value.label;
   }
@@ -331,6 +331,7 @@ function toolLabel(part: Record<string, unknown>) {
     searchContainerImages: 'Finding the right software',
     getServerMaintenance: 'Checking VPS security updates', configureServerSecurityUpdates: 'Configuring automatic security patches',
     updateGitApp: 'Updating App', refreshGitRepository: 'Fetching latest Git changes', resetGitRepository: 'Resetting local repository changes', clearStaleGitLocks: 'Checking for stale Git locks', deployRepositoryImage: 'Updating Service', copyEnvironmentVariables: 'Copying application environment',
+    retryGitAppClone: 'Retrying repository clone', resumePrivateGitApp: 'Cloning private repository',
     listApps: 'Inspecting Apps', createApp: 'Creating App', createGitApp: 'Cloning repository', inspectRepository: 'Inspecting repository', listRepositoryDirectory: 'Browsing repository', readRepositoryFile: 'Reading project file', writeRepositoryDeploymentFile: 'Preparing Docker configuration', buildRepositoryImage: 'Building application', addService: 'Adding Service', renameApp: 'Renaming App',
     startApp: 'Starting App', stopApp: 'Stopping App', restartApp: 'Restarting App', recreateApp: 'Recreating App', startService: 'Starting Service', stopService: 'Stopping Service', restartService: 'Restarting Service', recreateService: 'Recreating Service', removeService: 'Removing Service', deleteApp: 'Deleting App',
     getAppLogs: 'Reading App logs', getServiceLogs: 'Reading Service logs', runServiceCommand: 'Running Service command', runServiceInitializationCommand: 'Initializing Service', configureServiceUpdateCommand: 'Configuring deployment command', configureServiceDeploymentStrategy: 'Configuring deployment strategy', verifyGitDeployment: 'Verifying application', getApp: 'Inspecting App', getHostStatus: 'Inspecting host',
@@ -374,7 +375,7 @@ function basicAuthRequest(part: Record<string, unknown>) {
 
 function repositorySetup(part: Record<string, unknown>) {
   const name = toolName(part);
-  if (name !== 'createGitApp' && name !== 'getRepositoryDeployKey') return undefined;
+  if (name !== 'createGitApp' && name !== 'retryGitAppClone' && name !== 'getRepositoryDeployKey') return undefined;
   const output = recordValue(part.output);
   const setup = recordValue(output?.repositorySetup) ?? output;
   const appId = setup?.appId ?? output?.appId;
@@ -521,7 +522,7 @@ function toolDetails(part: Record<string, unknown>) {
   if (name === 'listApps') details.push({ text: 'Reading Apps, Services, status, CPU and memory' });
   if (name === 'deployBranchPreview' && typeof input?.branch === 'string') details.push({ text: `Branch: ${input.branch}` });
   if (name === 'getHostStatus') details.push({ text: 'Reading host CPU, memory, disk and uptime' });
-  if (name === 'createGitApp') {
+  if (name === 'createGitApp' || name === 'retryGitAppClone') {
     if (typeof input?.name === 'string') details.push({ text: `Name: ${input.name}` });
     if (typeof input?.repositoryUrl === 'string') details.push({ text: `Repository: ${input.repositoryUrl}` });
     if (typeof output?.source === 'object') {

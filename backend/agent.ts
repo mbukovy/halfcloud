@@ -8,7 +8,7 @@ import { analyzeDisk, cleanDisk, cleanupInput } from './disk.js';
 import { createLanguageModel, redactProviderError } from './llm/index.js';
 import type { DeploymentProgress } from './docker.js';
 import { sanitizeGitHubWebhookMessages } from './github-webhook-context.js';
-import { branchSchema, deploymentCommandSchema } from './repositories.js';
+import { branchSchema, deploymentCommandSchema, GitRepositoryError } from './repositories.js';
 export { legacyAzureProviderOptions as azureProviderOptions } from './llm/index.js';
 
 type TokenUsage = {
@@ -92,7 +92,7 @@ export function sanitizeAgentMessages(messages: UIMessage[]): UIMessage[] {
         || (record.state === 'output-available' && record.preliminary === true)
       )) return [];
 
-      if (name === 'createGitApp' || name === 'getRepositoryDeployKey' || name === 'resumePrivateGitApp') {
+      if (name === 'createGitApp' || name === 'retryGitAppClone' || name === 'getRepositoryDeployKey' || name === 'resumePrivateGitApp') {
         const input = record.input as Record<string, unknown> | undefined;
         const output = record.output as Record<string, unknown> | undefined;
         const safeInput = {
@@ -221,6 +221,7 @@ Rules:
 - Inspect current App state before making assumptions. Prefer the provided tools over instructions involving Docker CLI.
 - Only modify containers carrying the HalfCloud managed label. The tools enforce this boundary.
 - A Git URL is a deployment source, not a separate runtime. For a NEW App from a repository, use createGitApp first. Public repositories continue immediately. When it returns repositorySetup with pending status, tell the user to use the displayed deploy-key widget and stop until they complete it. After the widget reports verified, call resumePrivateGitApp, then continue with the same repository and deployment tools as a public repository.
+- Pass a branch to createGitApp only if the user selected one explicitly. For the remote default, omit branch or pass null; never guess main or send HEAD or a placeholder. If the initial clone fails, check whether the matching App was saved. Use retryGitAppClone once to correct a branch on the existing App before any Services have been created. If you supplied a bad branch yourself, retry with the default. If the user chose an invalid or missing branch, ask for the intended branch or permission to use the default. If no App was saved because your branch failed validation, correct the input and call createGitApp once more. Use the same deploy-key flow for a retry that returns pending repositorySetup.
 - For "update" or "deploy latest Git changes" on an EXISTING App, say briefly "Updating the app", then call updateGitApp once with its App ID or exact name. Resolve an ambiguous target only when needed. This deterministic backend operation fetches the configured branch, rebuilds each Service from its saved updating Dockerfile, runs saved pre-deploy commands, and deploys using each saved strategy. Blue/green HTTP Services keep the old container serving until the candidate passes readiness and Caddy switches traffic; recreate Services briefly stop during replacement. Do NOT inspect repository files, rewrite Dockerfiles, orchestrate build/deploy tools, or manually run migrations for an ordinary update. Do not retry a failed update in a loop or silently repair its recipe. If updateGitApp reports pending or incomplete recovery, call recoverGitAppUpdate once for that App. If recovery completes a committed update, report success; if it rolls an interrupted update back or finds that no recovery journal remains, retry updateGitApp once only when no pre-deploy command may have run. Never automatically retry an interrupted migration. Report the tool's outcome. If a legacy App lacks saved recipes, explain that one explicit recipe-preparation and verified deployment is required; do not invent a recipe merely to satisfy an update request. Restart/recreate alone does not fetch or build Git changes.
 - When asked for zero-downtime deployment, configureServiceDeploymentStrategy with strategy blue-green for each verified HTTP Service. During initial deployment or explicit recipe preparation, prefer blue-green for HTTP Services that support overlapping versions. It stages the new container on spare loopback ports, runs saved pre-start commands before its main process, checks candidate readiness directly, switches the App's HTTP routes in one Caddy load, and drains old containers before stopping them. Saved strategies apply equally to manual and automatic updates. Keep recreate for workers, single-writer storage, or Services requiring exclusive access. Blue/green preserves public domains and credentials but changes internal host-port allocations; private DNS is not an atomic App-wide switch. Migrations must remain compatible with the still-running previous version. Do not claim blue/green is unavailable or that every Git deployment necessarily interrupts public traffic.
 - If any requested App or Service change is blocked because an update or recovery is in progress, call recoverGitAppUpdate once. When it succeeds, retry the user's original operation once. This recovery may safely restore an unrelated retained Service or reset the Git deployment to its previous verified generation; do not escalate a recoverable lock to the project issue tracker.
@@ -372,9 +373,17 @@ export async function createChatStream(
       inputSchema: z.object({
         name: z.string().min(1).max(128).describe('User-facing App name inferred from the repository when not specified'),
         repositoryUrl: z.string().min(1).max(2048).describe('HTTPS or GitHub SSH repository URL without embedded credentials'),
-        branch: z.string().min(1).max(200).optional().describe('Explicit branch only when the user selected one; otherwise omit to use the remote default'),
+        branch: z.string().max(200).nullish().describe('Exact branch name only when the user selected one; omit or use null for the remote default'),
       }),
-      execute: (input) => withProgress(() => docker.createGitApp(input, reportProgress)),
+      execute: ({ name, repositoryUrl, branch }) => withProgress(() => docker.createGitApp({ name, repositoryUrl, branch: branch ?? undefined }, reportProgress)),
+    }),
+    retryGitAppClone: tool({
+      description: 'Retry the initial clone of an existing failed Git App or one awaiting a deploy key, before it has a checkout or any Services. Replaces the saved branch selection without recreating the App. Omit branch or use null to clear it and use the remote default.',
+      inputSchema: z.object({
+        appId,
+        branch: z.string().max(200).nullish().describe('Exact requested branch name, or null/omitted to use the remote default'),
+      }),
+      execute: ({ appId, branch }) => withProgress(() => docker.retryGitAppClone(appId, branch ?? undefined, reportProgress)),
     }),
     getRepositoryDeployKey: tool({
       description: 'Retrieve the existing public deploy-key setup for a private Git-backed App. This never returns the private key.',
@@ -734,6 +743,7 @@ export async function createChatStream(
     toolApproval: { cleanServerDisk: 'user-approval', configureServerSecurityUpdates: 'user-approval', resetGitRepository: 'user-approval', clearStaleGitLocks: 'user-approval', deleteApp: 'user-approval', removeService: 'user-approval', addServiceStorage: 'user-approval', runServiceInitializationCommand: 'user-approval', configureServiceUpdateCommand: 'user-approval', deleteManagedVolume: 'user-approval', deleteUnusedVolume: 'user-approval', pruneUnusedImages: 'user-approval', repairStorageOwnership: 'user-approval', removeRouteProtection: 'user-approval' },
   });
   const onError = (error: unknown) => {
+    if (error instanceof GitRepositoryError && (error.code === 'invalid_branch' || error.code === 'branch_not_found')) return error.message;
     const details = redactProviderError(error, settings.apiKey);
     if (!isProviderRequestError(error)) {
       console.error(`[chat:${requestId}] Agent operation failed\n${details}`);

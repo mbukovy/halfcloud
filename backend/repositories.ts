@@ -160,7 +160,7 @@ const updateRunFileSchema = z.union([
 
 const githubEd25519HostKey = 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
 
-export type GitRepositoryErrorCode = 'invalid_url' | 'not_found' | 'not_public' | 'authentication_required' | 'host_verification_failed' | 'dns_failure' | 'network_failure' | 'lock_conflict' | 'clone_failed';
+export type GitRepositoryErrorCode = 'invalid_url' | 'invalid_branch' | 'branch_not_found' | 'not_found' | 'not_public' | 'authentication_required' | 'host_verification_failed' | 'dns_failure' | 'network_failure' | 'lock_conflict' | 'clone_failed';
 
 export interface RepositoryLocation {
   originalUrl: string;
@@ -259,11 +259,11 @@ export const branchSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}
   .refine((branch) => branch !== 'HEAD' && !branch.includes('..') && !branch.endsWith('.')
     && branch.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock')), 'Invalid Git branch name');
 
-function validateBranch(value: string | undefined) {
+export function validateBranch(value: string | undefined) {
   if (value === undefined) return undefined;
   const branch = value.trim();
   if (!branchSchema.safeParse(branch).success) {
-    throw new Error('Invalid Git branch name');
+    throw new GitRepositoryError('invalid_branch', 'Invalid Git branch name. Use an exact branch name, or leave it unset to use the repository’s default branch.');
   }
   return branch;
 }
@@ -304,6 +304,9 @@ function isSensitiveBuildPath(relativePath: string) {
 function gitFailure(stderr: string) {
   if (/^(?:fatal|error): .*\bunable to create '[^\r\n]+\.lock': File exists\b/im.test(stderr)) {
     return new GitRepositoryError('lock_conflict', 'A Git lock file is blocking this operation. Wait for any Git operation to finish. If the lock is left over, ask HalfCloud to clear stale Git locks for this App, then retry.');
+  }
+  if (/^fatal: Remote branch [^\r\n]+ not found in upstream origin\r?$/im.test(stderr)) {
+    return new GitRepositoryError('branch_not_found', 'The selected Git branch was not found. Check its name or use the repository’s default branch.');
   }
   const detail = stderr.trim().split('\n').slice(-3).join(' ').replace(/https:\/\/[^\s/@]+:[^\s/@]+@/g, 'https://[credentials]@');
   if (/repository .* not found|not found/i.test(detail)) return new GitRepositoryError('not_found', 'Git repository was not found');
@@ -422,6 +425,16 @@ export class RepositoryService {
     private readonly git = runGit,
   ) {
     this.repositoriesDir = path.resolve(repositoriesDir);
+  }
+
+  async hasCheckout(appId: string) {
+    try {
+      await lstat(path.join(await this.appRoot(appId), 'repository'));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
   }
 
   async clone(appId: string, repositoryUrl: string, requestedBranch?: string) {
@@ -564,7 +577,7 @@ export class RepositoryService {
     const app = await this.gitApp(appIdOrName);
     const metadata = await this.privateMetadata(app.id);
     if (!metadata.accessVerified) throw new GitRepositoryError('authentication_required', 'Verify the GitHub deploy key before cloning this repository');
-    const branch = validateBranch(requestedBranch ?? app.source?.branch ?? metadata.branch);
+    const branch = validateBranch(requestedBranch ?? app.source?.branch);
     const root = await this.appRoot(app.id);
     const checkout = path.join(root, 'repository');
     try {

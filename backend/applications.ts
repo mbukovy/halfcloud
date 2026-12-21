@@ -7,7 +7,7 @@ import { DomainStore, normalizeHostname, type ServiceDomain } from './domains.js
 import { EnvironmentStore, assertEnvironmentVariableName, environmentRequestTargets, serializeEnvironmentForAgent, type EnvironmentTarget, type EnvironmentVariable } from './environment.js';
 import { RouteAccessRequestStore, assertBasicAuthPassword, assertBasicAuthUsername, hashBasicAuthPassword } from './route-access.js';
 import { RedirectStore } from './redirects.js';
-import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normalizeRepositoryUrl, type RepositoryUpdateRun, type ServiceUpdateRecipe } from './repositories.js';
+import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normalizeRepositoryUrl, validateBranch, type RepositoryUpdateRun, type ServiceUpdateRecipe } from './repositories.js';
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
 import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
 
@@ -135,36 +135,60 @@ export class ApplicationService {
 
   async createGitApp(input: { name: string; repositoryUrl: string; branch?: string }, onProgress?: (progress: DeploymentProgress) => void) {
     const location = normalizeRepositoryUrl(input.repositoryUrl);
-    const repositoryUrl = location.originalUrl;
+    const branch = validateBranch(input.branch);
     const now = new Date().toISOString();
     const app = await this.apps.create(input.name, {
-      source: { type: 'git', url: repositoryUrl, ...(input.branch ? { branch: input.branch } : {}) },
+      source: { type: 'git', url: location.originalUrl, ...(branch ? { branch } : {}) },
       deployment: { status: 'in_progress', stage: 'cloning', message: 'Cloning repository', buildAttempts: 0, updatedAt: now },
     });
-    if (location.requiresSsh) {
-      const repositorySetup = await this.repositories.preparePrivateAccess(app.id, repositoryUrl);
+    return this.withRepositoryOperation(app.id, (record) => this.cloneInitialRepository(record, location, onProgress));
+  }
+
+  async retryGitAppClone(appIdOrName: string, requestedBranch?: string, onProgress?: (progress: DeploymentProgress) => void) {
+    const branch = validateBranch(requestedBranch);
+    return this.withRepositoryOperation(appIdOrName, async (app) => {
+      const source = app.source!;
+      if (app.fork || source.resolvedCommit || source.currentCommit
+        || (app.deployment?.status !== 'failed' && app.deployment?.stage !== 'awaiting_deploy_key')
+        || await this.repositories.hasCheckout(app.id)
+        || (await this.docker.listContainers(false)).some((service) => service.appId === app.id)) {
+        throw new Error('Only an App that has not cloned its repository or created any Services can retry its initial clone');
+      }
+      const updated = await this.apps.update(app.id, { source: { ...source, branch } });
+      if (source.authentication === 'ssh-deploy-key') {
+        const repositorySetup = await this.repositories.getPrivateAccessSetup(app.id);
+        if (repositorySetup.status === 'pending') {
+          await this.repositories.setStage(app.id, 'awaiting_deploy_key', 'Waiting for the GitHub deploy key');
+          return { appId: app.id, appName: app.name, source: updated.source, repositorySetup };
+        }
+        return this.cloneAndInspectPrivateRepository(app.id, onProgress);
+      }
+      return this.cloneInitialRepository(updated, normalizeRepositoryUrl(source.url), onProgress);
+    });
+  }
+
+  private async cloneInitialRepository(app: AppRecord, location: ReturnType<typeof normalizeRepositoryUrl>, onProgress?: (progress: DeploymentProgress) => void) {
+    const preparePrivateAccess = async () => {
+      const repositorySetup = await this.repositories.preparePrivateAccess(app.id, location.originalUrl);
       return { appId: app.id, appName: app.name, source: (await this.apps.get(app.id)).source, repositorySetup };
-    }
-    onProgress?.({ phase: 'activity', label: 'Cloning repository' });
+    };
     let result;
     try {
-      result = await this.repositories.clone(app.id, repositoryUrl, input.branch);
-    } catch (error) {
-      if (location.provider === 'github' && error instanceof GitRepositoryError && (error.code === 'not_found' || error.code === 'not_public')) {
-        const repositorySetup = await this.repositories.preparePrivateAccess(app.id, repositoryUrl);
-        return { appId: app.id, appName: app.name, source: (await this.apps.get(app.id)).source, repositorySetup };
+      if (location.requiresSsh) return await preparePrivateAccess();
+      onProgress?.({ phase: 'activity', label: 'Cloning repository' });
+      try {
+        result = await this.repositories.clone(app.id, location.originalUrl, app.source?.branch);
+      } catch (error) {
+        if (location.provider === 'github' && error instanceof GitRepositoryError && (error.code === 'not_found' || error.code === 'not_public')) {
+          return await preparePrivateAccess();
+        }
+        throw error;
       }
+    } catch (error) {
       await this.repositories.fail(app.id, 'cloning', error).catch(() => undefined);
       throw error;
     }
-    onProgress?.({ phase: 'activity', label: 'Inspecting repository' });
-    try {
-      const inspection = await this.repositories.inspect(app.id);
-      return { ...result, inspection };
-    } catch (error) {
-      await this.repositories.fail(app.id, 'inspecting', error).catch(() => undefined);
-      throw error;
-    }
+    return { ...result, inspection: await this.inspectClonedRepository(app.id, onProgress) };
   }
 
   getRepositoryDeployKey(appIdOrName: string) { return this.repositories.getPrivateAccessSetup(appIdOrName); }
@@ -173,16 +197,24 @@ export class ApplicationService {
   async resumePrivateGitApp(appIdOrName: string, onProgress?: (progress: DeploymentProgress) => void) {
     return this.withRepositoryOperation(appIdOrName, async (app) => {
       if (app.source?.authentication !== 'ssh-deploy-key') throw new Error('This App is not waiting for private repository access');
-      onProgress?.({ phase: 'activity', label: 'Cloning private repository' });
-      const result = await this.repositories.clonePrivate(app.id, app.source.branch);
-      onProgress?.({ phase: 'activity', label: 'Inspecting repository' });
-      try {
-        return { ...result, inspection: await this.repositories.inspect(app.id) };
-      } catch (error) {
-        await this.repositories.fail(app.id, 'inspecting', error).catch(() => undefined);
-        throw error;
-      }
+      return this.cloneAndInspectPrivateRepository(app.id, onProgress);
     });
+  }
+
+  private async cloneAndInspectPrivateRepository(appId: string, onProgress?: (progress: DeploymentProgress) => void) {
+    onProgress?.({ phase: 'activity', label: 'Cloning private repository' });
+    const result = await this.repositories.clonePrivate(appId);
+    return { ...result, inspection: await this.inspectClonedRepository(appId, onProgress) };
+  }
+
+  private async inspectClonedRepository(appId: string, onProgress?: (progress: DeploymentProgress) => void) {
+    onProgress?.({ phase: 'activity', label: 'Inspecting repository' });
+    try {
+      return await this.repositories.inspect(appId);
+    } catch (error) {
+      await this.repositories.fail(appId, 'inspecting', error).catch(() => undefined);
+      throw error;
+    }
   }
 
   async inspectRepository(appIdOrName: string) {
