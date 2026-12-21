@@ -1298,6 +1298,8 @@ onBeforeUnmount(() => {
       <div class="brand">
         <img class="brand-mark" src="/halfcloud-logo-ui.png" alt="">
         <strong>HalfCloud</strong>
+        <div class="server-identity">
+        <span v-if="server" class="health-dot" role="img" aria-label="Host healthy" title="Host healthy"></span>
         <input
           v-model="serverNameDraft"
           class="server-name"
@@ -1306,17 +1308,21 @@ onBeforeUnmount(() => {
           title="Click to rename this server"
           maxlength="128"
           :readonly="serverNameSaving"
-          :style="{ width: `${Math.max(9, Math.min(serverNameDraft.length + 1, 129))}ch` }"
           @blur="saveServerName"
           @keydown.enter.prevent="($event.currentTarget as HTMLInputElement).blur()"
           @keydown.esc.prevent="cancelServerName"
         >
+        </div>
       </div>
-      <div class="server-health"><span class="health-dot"></span><span>HOST HEALTHY</span></div>
       <div class="header-actions">
-        <div id="server-notifications"></div>
+        <button v-if="settings?.llmReady && activeProvider" class="active-model" :title="`${activeProvider.label} · ${settings.model}`" type="button" @click="openSettings()">
+          <img :src="activeProvider.icon" alt="">
+          <span>{{ settings.model }}</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <ServerMaintenance />
         <button
-          class="theme-toggle"
+          class="header-control theme-toggle"
           type="button"
           :title="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
           :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
@@ -1325,12 +1331,13 @@ onBeforeUnmount(() => {
           <svg v-if="theme === 'dark'" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"></path></svg>
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13.5A9 9 0 0 1 10.5 3.5a9 9 0 1 0 10 10Z"></path></svg>
         </button>
-        <div v-if="settings?.llmReady && activeProvider" class="active-model" :title="`${activeProvider.label} · ${settings.model}`">
-          <img :src="activeProvider.icon" alt="">
-          <span>{{ settings.model }}</span>
-        </div>
-        <button class="text-button" @click="openSettings()">Settings</button>
-        <button class="text-button" @click="logout">Sign out</button>
+        <button class="header-control settings-control" title="Settings" aria-label="Settings" @click="openSettings()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9.5 4 .6-2h3.8l.6 2 2.9 1.7 2-.5 1.9 3.3-1.5 1.6v3.8l1.5 1.6-1.9 3.3-2-.5-2.9 1.7-.6 2h-3.8l-.6-2-2.9-1.7-2 .5-1.9-3.3 1.5-1.6v-3.8L2.7 8.5l1.9-3.3 2 .5Z"/></svg>
+          <span>Settings</span>
+        </button>
+        <button class="header-control sign-out" title="Sign out" aria-label="Sign out" @click="logout">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M10 12h11m-5-5 5 5-5 5"/></svg>
+        </button>
       </div>
     </header>
 
@@ -1342,10 +1349,9 @@ onBeforeUnmount(() => {
 
     <section v-if="server" id="server-panel" class="metrics-strip" :class="{ 'mobile-panel-active': mobileTab === 'server' }" role="tabpanel">
       <div><span>CPU</span><strong>{{ server.cpuPercent.toFixed(1) }}%</strong><i><b :style="{ width: `${Math.min(server.cpuPercent, 100)}%` }"></b></i></div>
-      <div><span>MEMORY</span><strong>{{ formatBytes(server.memoryUsed) }} / {{ formatBytes(server.memoryTotal) }}</strong><i><b :style="{ width: `${server.memoryTotal ? server.memoryUsed / server.memoryTotal * 100 : 0}%` }"></b></i></div>
-      <div><span>DISK</span><strong>{{ formatBytes(server.diskUsed) }} / {{ formatBytes(server.diskTotal) }}</strong><i><b :style="{ width: `${server.diskTotal ? server.diskUsed / server.diskTotal * 100 : 0}%` }"></b></i></div>
-      <div class="uptime"><span>UPTIME</span><strong>{{ formatUptime(server.uptimeSeconds) }}</strong></div>
-      <ServerMaintenance />
+      <div><span>Memory</span><strong>{{ formatBytes(server.memoryUsed) }} <span>/ {{ formatBytes(server.memoryTotal) }}</span></strong><i><b :style="{ width: `${server.memoryTotal ? server.memoryUsed / server.memoryTotal * 100 : 0}%` }"></b></i></div>
+      <div><span>Disk</span><strong>{{ formatBytes(server.diskUsed) }} <span>/ {{ formatBytes(server.diskTotal) }}</span></strong><i><b :style="{ width: `${server.diskTotal ? server.diskUsed / server.diskTotal * 100 : 0}%` }"></b></i></div>
+      <div class="uptime"><span>Uptime</span><strong>{{ formatUptime(server.uptimeSeconds) }}</strong></div>
     </section>
 
     <p v-if="dashboardError" class="global-error">{{ dashboardError }}</p>

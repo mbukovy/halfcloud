@@ -4,14 +4,14 @@ HalfCloud can check Ubuntu package updates and apply **opt-in, daily security pa
 
 ## Use it
 
-Expand **VPS maintenance** below the CPU, memory, disk, and uptime metrics. On mobile, open **Server** first. The panel shows:
+Select the **bell** next to the theme button in the dashboard header to open **VPS maintenance**. The panel shows:
 
 - pending Ubuntu security fixes and a separate count of other server updates;
 - the last successful check and a notice if it is missing or older than 48 hours;
 - whether maintenance is running, failed, or was interrupted;
 - HalfCloud's automatic patch setting and recent maintenance events.
 
-When Ubuntu needs a reboot, a notification bell appears in the dashboard header. Select it for restart guidance.
+An amber dot marks pending security updates, a required restart, or a problem checking the server. If Ubuntu needs a restart, instructions appear at the top of the popup.
 
 Choose **Turn on automatic security updates**, review the service-restart implications, and confirm. HalfCloud's setting starts disabled. You can also ask the AI:
 
