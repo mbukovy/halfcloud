@@ -1,14 +1,21 @@
 name: HalfCloud preview
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [labeled, synchronize]
 permissions: {}
-concurrency:
-  group: halfcloud-preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
 jobs:
   deploy:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        (github.event.action == 'labeled' && github.event.label.name == 'HALFCLOUD_PREVIEW') ||
+        (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'HALFCLOUD_PREVIEW'))
+      )
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: halfcloud-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - name: Deploy branch
@@ -21,4 +28,23 @@ jobs:
             curl --fail-with-body --silent --show-error \
               -H "Authorization: Bearer $TOKEN" \
               -H 'Content-Type: application/json' \
+              --output "$RUNNER_TEMP/halfcloud-preview.json" \
               --data-binary @- "${URL%/}/api/deploy"
+      - name: Comment on pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          jq -er '
+            select((.commit | type) == "string" and (.urls | type) == "array")
+            | [
+                "**HalfCloud preview is ready.**",
+                "",
+                "Deployed commit: `\(.commit)`",
+                "",
+                (if (.urls | length) == 0 then "No public preview URL."
+                 else (.urls | map("- \(.)") | join("\n"))
+                 end)
+              ] | join("\n")
+          ' "$RUNNER_TEMP/halfcloud-preview.json" > "$RUNNER_TEMP/halfcloud-preview-comment.md"
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/halfcloud-preview-comment.md"

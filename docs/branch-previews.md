@@ -34,7 +34,7 @@ Under **Settings → API access**, pick the recipe and click **Create token**. C
 - Repository secret `HALFCLOUD_TOKEN`: the token for this recipe.
 - Repository variable `HALFCLOUD_URL`: the HalfCloud dashboard origin, e.g. `https://halfcloud.example.com`.
 
-Copy [preview.yml](examples/preview.yml) into `.github/workflows/preview.yml` in that repository. Opening, reopening, or pushing to a same-repository PR deploys its head branch. The workflow serializes runs per PR and skips PRs from external forks. HalfCloud fetches the branch tip itself; no checkout or AI call is required in Actions.
+Copy [preview.yml](examples/preview.yml) into `.github/workflows/preview.yml` in that repository. Create a GitHub label named `HALFCLOUD_PREVIEW`, then add it to a pull request to deploy its head branch. New commits redeploy the preview while the PR has the label. After every successful run, including the first, the workflow posts the deployed commit and any public preview URLs in a PR comment. Removing the label stops future automatic deploys; the existing preview expires as usual. The workflow serializes runs per PR and skips PRs from external forks. HalfCloud fetches the branch tip itself; no checkout or AI call is required in Actions.
 
 Equivalent request:
 

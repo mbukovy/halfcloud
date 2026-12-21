@@ -183,6 +183,7 @@ function deleteRecipe() {
         <details>
           <summary>Set up GitHub Actions</summary>
           <p>Set repository secret <code>HALFCLOUD_TOKEN</code> and variable <code>HALFCLOUD_URL</code> = <code>{{ origin }}</code>. Save this as <code>.github/workflows/preview.yml</code> for same-repository pull requests.</p>
+          <p>Add the <code>HALFCLOUD_PREVIEW</code> label to a pull request to deploy it. New commits redeploy the preview while the label is present. Each successful run comments on the pull request with the deployed commit and any preview URLs.</p>
           <pre>{{ workflow }}</pre>
         </details>
         <button class="text-button danger" @click="deleteRecipe">Delete recipe</button>
