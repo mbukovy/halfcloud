@@ -18,7 +18,7 @@ Its systemd service also applies:
 
 The separate Caddy service retains the host privileges needed to accept public traffic. Its admin endpoint is bound to localhost.
 
-VPS maintenance uses a separate root-owned helper and daily worker. The helper accepts only status reads and a boolean opt-in security-patching policy over a permission-restricted Unix socket, with peer-UID verification. It does not expose commands or file paths. The worker invokes fixed APT/Ubuntu unattended-upgrade operations with security-only origins and automatic reboot disabled. Maintenance files are copied from a root-owned release extraction, not the runtime user's writable installation. Changing the recurring policy through AI requires approval; package scripts still run as root and can restart host services. See [VPS security maintenance](vps-maintenance.md).
+VPS maintenance uses a separate root-owned helper and daily worker. The helper accepts fixed operations over a permission-restricted Unix socket with peer-UID verification. It does not expose commands or file paths. The worker invokes fixed APT and Ubuntu unattended-upgrade operations with automatic reboot disabled. Installation is opt-in: Ubuntu security fixes only, or overnight updates from the server's trusted APT repositories. Maintenance files are copied from a root-owned release extraction, not the runtime user's writable installation. Changing the recurring policy through AI requires approval; package scripts still run as root and can restart host services. See [VPS security maintenance](vps-maintenance.md).
 
 ## Rootless Docker
 

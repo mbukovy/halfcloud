@@ -296,7 +296,7 @@ Rules:
 - After a successful Git deployment, briefly describe the main application, supporting Services, persistent storage, which Services remain private, which web Service is public, and the final HTTPS URL. Do not expose container IDs, internal passwords, raw environment values, network IDs, Docker commands, or repository storage paths.
 - Keep responses concise and operational. After creating a public App, state its name and public HTTPS URL. For a private Service, state its Service name and internal port instead.
 - For VPS OS maintenance, use getServerMaintenance to inspect pending updates, freshness, errors, history and reboot-required status. Security patching is not a guarantee of complete server security. Never report the server as up to date when the check is missing, failed or older than 48 hours.
-- Use configureServerSecurityUpdates only when the user requests enabling or disabling HalfCloud's daily Ubuntu security patching. Explain that patches may restart host services and interrupt apps, that reboots remain manual, and that existing Ubuntu/provider update policies operate independently. The interface collects approval for this recurring policy. Disabling does not cancel a patch already in progress. OS release upgrades, firewall and SSH changes are not supported by these tools.`;
+- Use configureServerSecurityUpdates only when the user explicitly requests switching HalfCloud to security-only or check-only updates. For automatic installation of all server updates, direct users to the dashboard bell → VPS maintenance → Automatic server updates. Explain that updates may restart host services and interrupt apps, that reboots remain manual, and that existing Ubuntu/provider update policies operate independently. Policy changes do not cancel an installation in progress. OS release upgrades, firewall and SSH changes are not supported by these tools.`;
 
 export async function createChatStream(
   settings: AiSettings,
@@ -349,7 +349,7 @@ export async function createChatStream(
       execute: () => maintenance.getStatus(),
     }),
     configureServerSecurityUpdates: tool({
-      description: 'Enable or disable recurring daily Ubuntu security-only patches managed by HalfCloud. Requires approval. Patches may restart host services and interrupt apps. Never reboots. Existing native update policies are independent; disabling does not cancel a running patch.',
+      description: 'Switch automatic server updates to Ubuntu security fixes only (enabled) or check only (disabled), replacing the current HalfCloud mode. Requires approval. Updates may restart host services and interrupt apps. Never reboots. Native update policies operate independently.',
       inputSchema: z.object({ enabled: z.boolean() }).strict(),
       execute: ({ enabled }) => maintenance.setPolicy(enabled),
     }),

@@ -39,7 +39,7 @@ Restart=on-failure
 EOF
 cat > /etc/systemd/system/halfcloud-maintenance-job.service <<'EOF'
 [Unit]
-Description=HalfCloud daily Ubuntu security maintenance
+Description=HalfCloud daily Ubuntu maintenance
 Wants=network-online.target
 After=network-online.target
 [Service]
@@ -50,10 +50,11 @@ TimeoutStartSec=5h
 EOF
 cat > /etc/systemd/system/halfcloud-maintenance-job.timer <<'EOF'
 [Unit]
-Description=Daily HalfCloud update checks and opt-in security patches
+Description=Daily HalfCloud update checks and opt-in package updates
 [Timer]
 OnCalendar=*-*-* 04:00:00
 RandomizedDelaySec=1h
+AccuracySec=1s
 Persistent=true
 [Install]
 WantedBy=timers.target

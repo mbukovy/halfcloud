@@ -1,4 +1,5 @@
 import importlib.util
+from datetime import datetime
 from pathlib import Path
 import tempfile
 import unittest
@@ -60,9 +61,11 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(worker.status()['history'][0]['action'], 'disk-cleanup')
 
     def test_policy_is_opt_in_and_requests_cannot_select_commands(self):
-        self.assertFalse(worker.handle({'operation': 'status'})['automaticSecurityUpdates'])
+        self.assertEqual(worker.handle({'operation': 'status'})['automaticUpdateMode'], 'off')
         for request in [{'operation': 'setPolicy', 'enabled': 'true'},
                         {'operation': 'setPolicy', 'enabled': True, 'command': 'reboot'},
+                        {'operation': 'setPolicy', 'mode': 'reboot'},
+                        {'operation': 'setPolicy', 'mode': 'all', 'repository': 'example.org'},
                         {'operation': 'status', 'path': '/etc/shadow'},
                         {'operation': 'reboot'}, [], None]:
             with self.assertRaises(ValueError):
@@ -81,11 +84,32 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(result['history'][0]['result'], 'succeeded')
 
     def test_enabled_policy_invokes_only_fixed_security_worker(self):
-        worker.handle({'operation': 'setPolicy', 'enabled': True})
+        worker.save('policy.json', {'enabled': True})
+        self.assertEqual(worker.status()['automaticUpdateMode'], 'security')
         with patch.object(worker, 'command') as command, patch.object(worker, 'pending_updates', return_value=(0, 0)):
             worker.run_daily()
         self.assertEqual(command.call_count, 2)
         self.assertEqual(command.call_args.args[0], ['/usr/bin/python3', '-I', '/usr/local/lib/halfcloud-maintenance/maintenance.py', '--patches'])
+
+    def test_all_updates_only_install_inside_overnight_window(self):
+        result = worker.handle({'operation': 'setPolicy', 'mode': 'all'})
+        self.assertEqual(result['automaticUpdateMode'], 'all')
+        self.assertTrue(result['automaticSecurityUpdates'])
+        for hour, minute, install in [(3, 59, False), (4, 0, True), (4, 59, True), (5, 0, False)]:
+            with self.subTest(hour=hour, minute=minute), \
+                    patch.object(worker.datetime, 'datetime') as clock, \
+                    patch.object(worker, 'command') as command, \
+                    patch.object(worker, 'pending_updates', return_value=(3, 1)):
+                clock.now.return_value = datetime(2026, 1, 1, hour, minute)
+                worker.run_daily()
+                if install:
+                    self.assertEqual(command.call_count, 2)
+                    self.assertEqual(command.call_args.args[0][-1], '--all-updates')
+                    self.assertEqual(worker.status()['history'][0]['action'], 'server-updates')
+                else:
+                    self.assertEqual(command.call_count, 1)
+                    self.assertEqual(command.call_args.args[0][-1], 'update')
+                    self.assertEqual(worker.status()['history'][0]['action'], 'refresh')
 
     def test_failure_preserves_last_success_and_reports_failure(self):
         with patch.object(worker, 'command'), patch.object(worker, 'pending_updates', return_value=(3, 1)):
@@ -101,10 +125,10 @@ class MaintenanceTests(unittest.TestCase):
         self.assertNotIn('secret output', result['error'])
 
     def test_interrupted_job_is_not_reported_as_success(self):
-        worker.transaction(lambda: worker.event('security-patches', 'started'))
+        worker.transaction(lambda: worker.event('server-updates', 'started'))
         self.assertIn('interrupted', worker.handle({'operation': 'status'})['error'])
 
-    def test_security_config_overrides_broad_host_origins_and_reboots(self):
+    def test_update_config_limits_origins_by_mode_and_prevents_reboots(self):
         try:
             import apt
             import apt_pkg
@@ -113,13 +137,18 @@ class MaintenanceTests(unittest.TestCase):
         apt_pkg.config.set('Unattended-Upgrade::Automatic-Reboot', 'true')
         apt_pkg.config.set('Unattended-Upgrade::Allowed-Origins::', 'Ubuntu:jammy-updates')
         apt_pkg.config.set('Unattended-Upgrade::Origins-Pattern::', 'origin=*')
-        apt_pkg.read_config_file(apt_pkg.config, str(Path(__file__).parents[1] / 'host/security.conf'))
-        origins = apt_pkg.config.value_list('Unattended-Upgrade::Allowed-Origins')
-        self.assertEqual(len(origins), 3)
-        self.assertTrue(all(origin.endswith('-security') for origin in origins))
-        self.assertEqual(apt_pkg.config.value_list('Unattended-Upgrade::Origins-Pattern'), [])
-        self.assertFalse(apt_pkg.config.find_b('Unattended-Upgrade::Automatic-Reboot'))
-        self.assertFalse(apt_pkg.config.find_b('Unattended-Upgrade::Remove-Unused-Dependencies'))
+        apt_pkg.config.set('APT::Get::AllowUnauthenticated', 'true')
+        with patch.object(worker, 'CONFIG', str(Path(__file__).parents[1] / 'host/security.conf')):
+            worker.configure_patches(False)
+            origins = apt_pkg.config.value_list('Unattended-Upgrade::Allowed-Origins')
+            self.assertEqual(len(origins), 3)
+            self.assertTrue(all(origin.endswith('-security') for origin in origins))
+            self.assertEqual(apt_pkg.config.value_list('Unattended-Upgrade::Origins-Pattern'), [])
+            worker.configure_patches(True)
+            self.assertEqual(apt_pkg.config.value_list('Unattended-Upgrade::Origins-Pattern'), ['origin=*'])
+            self.assertFalse(apt_pkg.config.find_b('APT::Get::AllowUnauthenticated'))
+            self.assertFalse(apt_pkg.config.find_b('Unattended-Upgrade::Automatic-Reboot'))
+            self.assertFalse(apt_pkg.config.find_b('Unattended-Upgrade::Remove-Unused-Dependencies'))
 
 
 if __name__ == '__main__':

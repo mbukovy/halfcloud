@@ -77,7 +77,7 @@ Renaming an App changes only its HalfCloud display name. It does not rename or r
 ### Maintain the VPS operating system
 
 - Check pending Ubuntu package and security updates daily.
-- Enable or disable recurring security-only patching with approval.
+- Choose check-only, security-only, or all eligible server updates overnight in the dashboard. Chat can switch to check-only or security-only with approval.
 - Show maintenance history, failures, stale checks, and reboot-required notices in the dashboard and chat.
 
 OS patching may restart host services; reboots remain manual. Native Ubuntu update policies operate independently. See [VPS security maintenance](vps-maintenance.md).

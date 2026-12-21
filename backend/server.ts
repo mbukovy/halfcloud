@@ -15,7 +15,7 @@ import { githubWebhookReceiver } from './github-webhook-routes.js';
 import { deployBranch, forkManagement } from './fork-routes.js';
 import { ForkError } from './fork-recipes.js';
 import { getServerStats } from './metrics.js';
-import { maintenance } from './maintenance.js';
+import { maintenance, updateMode } from './maintenance.js';
 import { credentialsSchema, llmProviderSchema } from './llm/types.js';
 import { listModels, providerMetadata, testModel } from './llm/index.js';
 import type { LlmCredentials } from './llm/types.js';
@@ -141,8 +141,11 @@ app.get('/api/server/maintenance', async (_request, response) => {
   response.json(await maintenance.getStatus());
 });
 app.put('/api/server/maintenance', async (request, response) => {
-  const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
-  response.json(await maintenance.setPolicy(enabled));
+  const policy = z.union([
+    z.object({ mode: updateMode }).strict(),
+    z.object({ enabled: z.boolean() }).strict(),
+  ]).parse(request.body);
+  response.json('mode' in policy ? await maintenance.setUpdateMode(policy.mode) : await maintenance.setPolicy(policy.enabled));
 });
 app.get('/api/apps', async (_request, response) => response.json(await docker.listApps()));
 app.get('/api/apps/:appId', async (request, response) => response.json(await docker.getApp(request.params.appId)));

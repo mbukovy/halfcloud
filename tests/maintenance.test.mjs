@@ -20,7 +20,7 @@ test('cleanup continues after protected image refusal and measures available spa
   assert.ok(report.after[0].availableBytes >= 0);
 });
 
-test('host maintenance policy, failure handling and security-only configuration', () => {
+test('host maintenance policies, scheduling, failure handling and APT configuration', () => {
   execFileSync('/usr/bin/python3', ['-B', 'tests/maintenance-host.test.py'], { stdio: 'pipe' });
 });
 
@@ -33,7 +33,7 @@ test('maintenance client handles fragmented status and sends only structured pol
   const server = createServer((socket) => {
     socket.once('data', (chunk) => {
       requests.push(JSON.parse(chunk.toString()));
-      const response = JSON.stringify(result);
+      const response = JSON.stringify(requests.at(-1).mode ? { ...result, automaticUpdateMode: 'all' } : result);
       socket.write(response.slice(0, 10));
       setTimeout(() => socket.end(`${response.slice(10)}\n`), 5);
     });
@@ -43,8 +43,10 @@ test('maintenance client handles fragmented status and sends only structured pol
     const client = new MaintenanceService(socketPath);
     assert.deepEqual(await client.getStatus(), result);
     assert.deepEqual(await client.setPolicy(true), result);
-    assert.deepEqual(requests, [{ operation: 'status' }, { operation: 'setPolicy', enabled: true }]);
+    assert.deepEqual(await client.setUpdateMode('all'), { ...result, automaticUpdateMode: 'all' });
+    assert.deepEqual(requests, [{ operation: 'status' }, { operation: 'setPolicy', enabled: true }, { operation: 'setPolicy', mode: 'all' }]);
     assert.throws(() => client.setPolicy('true'));
+    assert.throws(() => client.setUpdateMode('reboot'));
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(directory, { recursive: true, force: true });

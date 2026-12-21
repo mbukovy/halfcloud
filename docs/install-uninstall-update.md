@@ -49,7 +49,7 @@ The installer:
 11. installs Caddy and configures HTTPS;
 12. tests rootless localhost port publication, API health, runtime identity, and public HTTPS.
 
-It also installs Python APT bindings and `unattended-upgrades`, a root-owned maintenance helper, and a daily update-check timer. HalfCloud-managed security patching starts disabled. See [VPS security maintenance](vps-maintenance.md).
+It also installs Python APT bindings and `unattended-upgrades`, a root-owned maintenance helper, and a daily update-check timer. Automatic installation by HalfCloud is opt-in. See [VPS security maintenance](vps-maintenance.md).
 
 At completion it prints the control-plane URL and access code. Store the access code securely.
 

@@ -1,6 +1,6 @@
 # VPS security maintenance
 
-HalfCloud can check Ubuntu package updates and apply **opt-in, daily security patches** on the VPS it runs on.
+HalfCloud checks for server package updates daily. You can opt into installing Ubuntu security fixes or all eligible server updates automatically.
 
 ## Use it
 
@@ -13,26 +13,32 @@ Select the **bell** next to the theme button in the dashboard header to open **V
 
 An amber dot marks pending security updates, a required restart, or a problem checking the server. If Ubuntu needs a restart, instructions appear at the top of the popup.
 
-Select the **Automatic security updates** switch, review the service-restart implications, and choose **Turn on**. HalfCloud's setting starts disabled. You can also ask the AI:
+Under **Automatic server updates**, choose an option and select **Save setting**:
+
+- **Check only** (the default): HalfCloud checks daily and leaves installation to you.
+- **Ubuntu security fixes only**: HalfCloud tries to install security fixes during its daily check.
+- **All server updates overnight**: HalfCloud tries to install security fixes and other eligible package updates from trusted APT repositories configured on the server, including third-party repositories. Installation jobs start between **04:00 and 05:00 server time** and can finish after 05:00.
+
+You can also ask the AI to read maintenance status or switch to security-only or check-only mode:
 
 - `Does my VPS need security updates?`
 - `Enable automatic OS security updates`
 - `Disable automatic OS security updates`
 - `Does the server need a reboot?`
 
-The AI uses the same status and policy service. Changing the recurring policy requires approval in chat. Enabling schedules future runs; it does not immediately install packages. Disabling does not cancel an already-running patch operation.
+The AI uses the same status and policy service. Changing the recurring policy in chat requires approval. Saving a setting applies to future runs. It does not immediately install packages or cancel an installation already in progress.
 
 ## What runs automatically
 
-A systemd timer runs daily between **04:00 and 05:00 in the server's timezone**. Missed runs are caught up after the timer starts, including after reboot. The first installation also queues an initial update check.
+A systemd timer runs daily between **04:00 and 05:00 in the server's timezone**. Missed checks can run after reboot. In **All server updates overnight** mode, a late check only refreshes the update counts; installations wait for an overnight run. The first installation also queues an initial update check.
 
-Each run refreshes APT package indexes. If HalfCloud automatic patching is enabled, it runs Ubuntu's `unattended-upgrade` with a root-owned configuration restricted to Ubuntu security origins, including ESM security repositories when already available. Ubuntu Pro/ESM access is not provisioned by HalfCloud. Normal update pockets and third-party repositories are excluded from patch installation. Their installed-package updates can still appear in the total pending count.
+Each run refreshes APT package indexes. Automatic installations use Ubuntu's `unattended-upgrade` with a root-owned configuration. Security-only mode restricts installation to Ubuntu security origins, including ESM security repositories when already available. HalfCloud does not provision Ubuntu Pro/ESM access.
 
-Package holds, APT preferences, repository access, dependency constraints, and native unattended-upgrade exclusions can leave updates pending. A successful maintenance job means the job completed, not that every available security fix was installed. Review the remaining count.
+Package holds, APT preferences, repository access, dependency constraints, and unattended-upgrade exclusions can leave updates pending. Check the remaining counts after a successful run.
 
 **OS packages can restart host services and interrupt applications.** HalfCloud does not automatically reboot, upgrade Ubuntu to another release, remove unused packages, or update App container images. Plan a manual reboot using SSH or your VPS provider when required. App and HalfCloud release updates remain separate operations.
 
-Existing Ubuntu or provider-managed automatic updates operate independently. Turning off HalfCloud's patch policy does not disable them. The maintenance installer installs `unattended-upgrades` and its dependencies; distro package defaults still apply. HalfCloud's security-only configuration is used only by its own worker.
+Existing Ubuntu or provider-managed automatic updates operate independently and may run on a different schedule. The maintenance installer installs `unattended-upgrades` and its dependencies; distro package defaults still apply. HalfCloud's update configuration is used only by its own worker.
 
 ## On-demand disk cleanup
 
@@ -42,7 +48,7 @@ The approval lists the selected categories. Maximum cleanup can rotate and vacuu
 
 ## Architecture and history
 
-The control plane stays unprivileged. A separate root-owned socket service accepts status requests, a boolean automatic-patching setting, disk usage queries and fixed host cleanup categories over `/run/halfcloud-maintenance.sock`. The socket is accessible to `halfcloudrunner`, and the service additionally verifies the connecting process's UID. It accepts no shell commands, package names, file paths, firewall rules, or reboot requests.
+The control plane stays unprivileged. A separate root-owned socket service accepts status requests, one of the fixed automatic update modes, disk usage queries and fixed host cleanup categories over `/run/halfcloud-maintenance.sock`. The socket is accessible to `halfcloudrunner`, and the service additionally verifies the connecting process's UID. It accepts no shell commands, package names, file paths, firewall rules, or reboot requests.
 
 The daily worker uses fixed commands and arguments, and shares a metadata lock with the socket service. Scripts and patch configuration live in `/usr/local/lib/halfcloud-maintenance`, owned by root. Policy, last successful counts, and the most recent 50 job/policy events live in `/var/lib/halfcloud-maintenance`, readable only by root. The dashboard displays the latest 15 events. Package-manager output stays in host logs rather than entering chat.
 
@@ -61,6 +67,6 @@ systemctl list-timers halfcloud-maintenance-job.timer
 sudo journalctl -u halfcloud-maintenance-job
 ```
 
-For an explicit administrator-triggered retry, run `sudo systemctl start halfcloud-maintenance-job.service`. This refreshes indexes and also installs security patches if the HalfCloud policy is enabled.
+For an explicit administrator-triggered retry, run `sudo systemctl start halfcloud-maintenance-job.service`. This refreshes indexes and follows the selected installation mode and its time restrictions.
 
 Failures preserve the last successful timestamp and counts and add an error. An interrupted job is detected from its durable start event and worker lock. Routine patching reduces exposure to known OS vulnerabilities; it does not assess firewall/SSH policy, provision backups, scan applications, guarantee security, or provide external notifications.

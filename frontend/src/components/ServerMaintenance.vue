@@ -3,9 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from '../api';
 import DashboardDialog from './DashboardDialog.vue';
 
+type UpdateMode = 'off' | 'security' | 'all';
 type MaintenanceStatus = { available: false; error: string } | {
   available: true;
   automaticSecurityUpdates: boolean;
+  automaticUpdateMode?: UpdateMode;
   rebootRequired: boolean;
   running: boolean;
   checkedAt: string | null;
@@ -17,15 +19,36 @@ type MaintenanceStatus = { available: false; error: string } | {
 const state = ref<MaintenanceStatus | null>(null);
 const saving = ref(false);
 const error = ref('');
-const confirming = ref(false);
+const draftMode = ref<UpdateMode | null>(null);
 const open = ref(false);
 let timer: number | undefined;
 let active = true;
+const updateMode = computed(() => {
+  const status = state.value;
+  if (!status?.available) return 'off';
+  return status.automaticUpdateMode ?? (status.automaticSecurityUpdates ? 'security' : 'off');
+});
+const selectedMode = computed({
+  get: () => draftMode.value ?? updateMode.value,
+  set: (mode: UpdateMode) => {
+    draftMode.value = mode === updateMode.value ? null : mode;
+    error.value = '';
+  },
+});
+const confirming = computed(() => draftMode.value !== null && draftMode.value !== updateMode.value);
+const modeLabels: Record<UpdateMode, string> = {
+  off: 'Check only', security: 'Ubuntu security fixes only', all: 'All server updates overnight',
+};
+const policyMessages: Record<UpdateMode, string> = {
+  off: 'HalfCloud will keep checking daily. Any installation already in progress will finish.',
+  security: 'HalfCloud will try to install Ubuntu security fixes at the next daily check. Apps may be interrupted briefly. You decide when to reboot.',
+  all: 'HalfCloud will try to install security fixes and other package updates from your server’s trusted repositories. The update job starts only between 04:00 and 05:00 server time. Apps may be interrupted briefly. You decide when to reboot.',
+};
 const guidance = computed(() => {
   const status = state.value;
   if (!status?.available) return null;
-  const { running, checkedAt, securityUpdates: count, automaticSecurityUpdates: automatic } = status;
-  if (running) return { title: 'Checking for updates…', message: 'Wait for this check to finish. This panel will refresh automatically.' };
+  const { running, checkedAt, securityUpdates: count } = status;
+  if (running) return { title: 'Server maintenance in progress', message: 'HalfCloud is checking for or installing updates. This panel will refresh automatically.' };
   if (status.error) return { title: 'Server maintenance failed', attention: true,
     message: 'HalfCloud couldn’t finish the last update check or installation. Ask your server administrator to review the error below.' };
   if (!checkedAt) return { title: 'Waiting for the first check', message: 'HalfCloud hasn’t checked this server yet. Check back after the next daily check.' };
@@ -36,12 +59,12 @@ const guidance = computed(() => {
   const other = status.pendingUpdates === null ? null : status.pendingUpdates - count;
   if (count === 0) return { title: 'No security updates pending', message: 'The last check found no Ubuntu security fixes to install.', other };
   const updates = `${count} security ${count === 1 ? 'update' : 'updates'}`;
-  return automatic ? {
+  return updateMode.value !== 'off' ? {
     title: updates, other,
-    message: 'No manual installation needed. HalfCloud will try to install security fixes at the next daily check.',
+    message: `HalfCloud will try to install security fixes at the next ${updateMode.value === 'all' ? 'overnight run' : 'daily check'}.`,
   } : {
     title: updates, attention: true, other,
-    message: 'Turn on automatic security updates below, or ask whoever manages your server to install the security fixes.',
+    message: 'Choose an automatic update option below, or ask whoever manages your server to install the security fixes.',
   };
 });
 const notification = computed(() => {
@@ -56,7 +79,8 @@ function date(value: string) {
 }
 const actions: Record<string, string> = {
   'disk-cleanup': 'Disk cleanup',
-  refresh: 'Update check', 'security-patches': 'Security updates', 'automatic-security-updates': 'Automatic installation',
+  refresh: 'Update check', 'security-patches': 'Security updates', 'server-updates': 'Server updates',
+  'automatic-security-updates': 'Automatic security updates', 'automatic-update-mode': 'Automatic update setting',
 };
 async function refresh() {
   try {
@@ -70,14 +94,16 @@ async function refresh() {
   }
 }
 async function save() {
-  if (!state.value?.available) return;
+  if (!state.value?.available || !draftMode.value) return;
+  const mode = draftMode.value;
+  const policy = state.value.automaticUpdateMode === undefined ? { enabled: mode === 'security' } : { mode };
   saving.value = true;
   error.value = '';
   try {
     state.value = await api<MaintenanceStatus>('/api/server/maintenance', {
-      method: 'PUT', body: JSON.stringify({ enabled: !state.value.automaticSecurityUpdates }),
+      method: 'PUT', body: JSON.stringify(policy),
     });
-    confirming.value = false;
+    draftMode.value = null;
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : 'Could not save update policy';
   } finally {
@@ -96,7 +122,7 @@ onBeforeUnmount(() => { active = false; window.clearInterval(timer); });
     <span v-if="notification" class="notification-dot" aria-hidden="true"></span>
   </button>
   <DashboardDialog v-if="open" id="maintenance-dialog" title="VPS maintenance" close-label="Close maintenance"
-    @close="open = false; confirming = false">
+    @close="open = false; draftMode = null">
     <template #icon>
       <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
     </template>
@@ -117,18 +143,24 @@ onBeforeUnmount(() => { active = false; window.clearInterval(timer); });
           <div v-if="guidance.other && guidance.other > 0" class="status-row other">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12L3 7m9 5 9-5M7.5 4.5l9 5"/></svg>
             <strong>{{ guidance.other }} other server {{ guidance.other === 1 ? 'update' : 'updates' }}</strong>
-            <p>HalfCloud only installs Ubuntu security fixes. Review other updates during planned maintenance.</p>
+            <p v-if="updateMode === 'all'">HalfCloud will try to install these updates at the next overnight run.</p>
+            <p v-else-if="state.automaticUpdateMode !== undefined">To install these automatically, choose <strong>All server updates overnight</strong> below.</p>
+            <p v-else>Ask whoever manages your server to review and install these package updates.</p>
           </div>
         </div>
         <div class="policy">
-          <strong>Automatic security updates</strong>
-          <button type="button" class="policy-switch" role="switch" :aria-checked="state.automaticSecurityUpdates" aria-label="Automatic security updates" :disabled="saving" :aria-expanded="confirming" @click="confirming = !confirming"><span /></button>
+          <label for="maintenance-update-mode"><strong>Automatic server updates</strong></label>
+          <select id="maintenance-update-mode" v-model="selectedMode" :disabled="saving">
+            <option value="off">{{ modeLabels.off }}</option>
+            <option value="security">{{ modeLabels.security }}</option>
+            <option v-if="state.automaticUpdateMode !== undefined" value="all">{{ modeLabels.all }}</option>
+          </select>
         </div>
         <div v-if="confirming" class="policy-confirm">
-          <p>{{ state.automaticSecurityUpdates ? 'HalfCloud will still check for updates daily, but won’t install them. Any installation already in progress will finish.' : 'Starting with the next daily check, HalfCloud will try to install Ubuntu security fixes. This can briefly interrupt apps. You decide when to restart the server.' }}</p>
+          <p>{{ policyMessages[selectedMode] }}</p>
           <p>This setting only controls HalfCloud. Ubuntu and your hosting provider may also install updates separately.</p>
-          <button class="button primary" :disabled="saving" @click="save">{{ saving ? 'Saving…' : state.automaticSecurityUpdates ? 'Turn off' : 'Turn on' }}</button>
-          <button class="button" :disabled="saving" @click="confirming = false">Cancel</button>
+          <button class="button primary" :disabled="saving" @click="save">{{ saving ? 'Saving…' : 'Save setting' }}</button>
+          <button class="button" :disabled="saving" @click="draftMode = null; error = ''">Cancel</button>
         </div>
         <dl class="schedule">
           <div><dt>Daily check</dt><dd>04:00–05:00 · server time</dd></div>
@@ -137,7 +169,14 @@ onBeforeUnmount(() => { active = false; window.clearInterval(timer); });
         <details class="maintenance-history">
           <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>Recent activity<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
           <p v-if="!state.history.length">No maintenance events yet.</p>
-          <ul><li v-for="(entry, index) in state.history.slice(0, 15)" :key="index"><div>{{ actions[entry.action] ?? entry.action }}<time :datetime="entry.at">{{ date(entry.at) }}</time></div><span :class="{ attention: entry.result === 'failed' }">{{ entry.result }}</span></li></ul>
+          <ul>
+            <li v-for="(entry, index) in state.history.slice(0, 15)" :key="index">
+              <div>{{ actions[entry.action] ?? entry.action }}<time :datetime="entry.at">{{ date(entry.at) }}</time></div>
+              <span :class="{ attention: entry.result === 'failed' }">
+                {{ entry.action === 'automatic-update-mode' ? modeLabels[entry.result as UpdateMode] ?? entry.result : entry.result }}
+              </span>
+            </li>
+          </ul>
         </details>
       </template>
       <p v-else-if="state" class="attention">{{ state.error }}</p>
@@ -160,13 +199,8 @@ onBeforeUnmount(() => { active = false; window.clearInterval(timer); });
 .restart { margin-bottom: 12px; border-color: transparent; }
 .restart svg, .restart p, .attention svg, .maintenance-content .attention { color: var(--warning-text); }
 .restart { background: var(--warning-surface); color: var(--warning-text); }
-.policy, .schedule div, .maintenance-history li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.policy { margin: 18px 0 10px; }
-.policy-switch { display: flex; align-items: center; flex: none; height: 36px; width: 42px; position: relative; padding: 0 3px; border: none; background: none; cursor: pointer; }
-.policy-switch::before { content: ''; position: absolute; inset: 6px 0; background: var(--switch-track); border-radius: 16px; }
-.policy-switch span { position: relative; width: 18px; height: 18px; border-radius: 50%; background: var(--switch-thumb); box-shadow: 0 1px 4px #0002; transition: transform .15s; }
-.policy-switch[aria-checked=true]::before { background: var(--green); }
-.policy-switch[aria-checked=true] span { transform: translateX(18px); }
+.schedule div, .maintenance-history li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.policy { display: grid; gap: 8px; margin: 18px 0 10px; }
 .policy-confirm { padding: 16px; }
 .policy-confirm p { margin-bottom: 10px; }
 .policy-confirm button + button { margin-left: 8px; }

@@ -1,9 +1,12 @@
 import { createConnection } from 'node:net';
 import { z } from 'zod';
 
+export const updateMode = z.enum(['off', 'security', 'all']);
+
 const statusSchema = z.object({
   available: z.literal(true),
   automaticSecurityUpdates: z.boolean(),
+  automaticUpdateMode: updateMode.optional(),
   rebootRequired: z.boolean(),
   running: z.boolean(),
   checkedAt: z.string().nullable(),
@@ -59,6 +62,10 @@ export class MaintenanceService {
 
   setPolicy(enabled: boolean) {
     return this.request({ operation: 'setPolicy', enabled: z.boolean().parse(enabled) }, statusSchema);
+  }
+
+  setUpdateMode(mode: z.infer<typeof updateMode>) {
+    return this.request({ operation: 'setPolicy', mode: updateMode.parse(mode) }, statusSchema);
   }
 
   diskUsage() {

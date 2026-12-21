@@ -17,6 +17,8 @@ import threading
 
 STATE = Path('/var/lib/halfcloud-maintenance')
 CONFIG = '/usr/local/lib/halfcloud-maintenance/security.conf'
+UPDATE_MODES = ('off', 'security', 'all')
+JOB_ACTIONS = ('refresh', 'security-patches', 'server-updates')
 
 
 def now():
@@ -48,6 +50,11 @@ def event(action, result):
     save('history.json', ([{'at': now(), 'action': action, 'result': result}] + history)[:50])
 
 
+def update_mode():
+    policy = load('policy.json', {})
+    return policy.get('mode', 'security' if policy.get('enabled') else 'off')
+
+
 def status():
     snapshot = load('status.json', {'checkedAt': None, 'pendingUpdates': None, 'securityUpdates': None, 'error': None})
     with (STATE / 'job.lock').open('a') as lock:
@@ -57,13 +64,15 @@ def status():
         except BlockingIOError:
             running = True
     history = load('history.json', [])
-    last_job = next((entry for entry in history if entry['action'] in ('refresh', 'security-patches')), None)
+    last_job = next((entry for entry in history if entry['action'] in JOB_ACTIONS), None)
     if not running and last_job and last_job['result'] == 'started':
         snapshot['error'] = 'Maintenance was interrupted. Check journalctl -u halfcloud-maintenance-job.'
+    mode = update_mode()
     return {
         **snapshot,
         'available': True,
-        'automaticSecurityUpdates': load('policy.json', {'enabled': False})['enabled'],
+        'automaticSecurityUpdates': mode != 'off',
+        'automaticUpdateMode': mode,
         'rebootRequired': Path('/run/reboot-required').exists(),
         'running': running,
         'history': history,
@@ -161,12 +170,19 @@ def handle(request):
             return clean_disk(categories)
     if request == {'operation': 'status'}:
         return transaction(status)
-    if (isinstance(request, dict) and set(request) == {'operation', 'enabled'}
-            and request['operation'] == 'setPolicy' and type(request['enabled']) is bool):
+    if isinstance(request, dict) and request.get('operation') == 'setPolicy':
+        if set(request) == {'operation', 'enabled'} and type(request['enabled']) is bool:
+            mode = 'security' if request['enabled'] else 'off'
+        elif set(request) == {'operation', 'mode'} and request['mode'] in UPDATE_MODES:
+            mode = request['mode']
+        else:
+            raise ValueError('Invalid update policy')
+
         def change():
-            save('policy.json', {'enabled': request['enabled']})
-            event('automatic-security-updates', 'enabled' if request['enabled'] else 'disabled')
+            save('policy.json', {'enabled': mode != 'off', 'mode': mode})
+            event('automatic-update-mode', mode)
             return status()
+
         return transaction(change)
     raise ValueError('Unsupported maintenance request')
 
@@ -197,6 +213,10 @@ def command(arguments):
     })
 
 
+def in_overnight_window():
+    return datetime.datetime.now().hour == 4
+
+
 def run_daily():
     with (STATE / 'job.lock').open('a') as lock:
         # systemd serializes daily runs. Wait for a short cleanup instead of missing today's patches.
@@ -206,11 +226,12 @@ def run_daily():
         try:
             command(['/usr/bin/apt-get', '-o', 'APT::Update::Error-Mode=any',
                      '-o', 'DPkg::Lock::Timeout=300', 'update'])
-            enabled = transaction(lambda: load('policy.json', {'enabled': False})['enabled'])
-            if enabled:
-                action = 'security-patches'
+            mode = transaction(update_mode)
+            if mode == 'security' or (mode == 'all' and in_overnight_window()):
+                action = 'server-updates' if mode == 'all' else 'security-patches'
                 transaction(lambda: event(action, 'started'))
-                command(['/usr/bin/python3', '-I', '/usr/local/lib/halfcloud-maintenance/maintenance.py', '--patches'])
+                patch_mode = '--all-updates' if mode == 'all' else '--patches'
+                command(['/usr/bin/python3', '-I', '/usr/local/lib/halfcloud-maintenance/maintenance.py', patch_mode])
             total, security = pending_updates()
             def complete():
                 save('status.json', {'checkedAt': now(), 'pendingUpdates': total,
@@ -277,16 +298,23 @@ def serve():
                     pass
 
 
+def configure_patches(all_updates):
+    # Initialize apt first, then override policy after all host configuration.
+    import apt
+    import apt_pkg
+    apt_pkg.read_config_file(apt_pkg.config, CONFIG)
+    if all_updates:
+        apt_pkg.config.set('Unattended-Upgrade::Origins-Pattern::', 'origin=*')
+        apt_pkg.config.set('APT::Get::AllowUnauthenticated', 'false')
+
+
 if __name__ == '__main__':
     if os.geteuid() != 0:
         raise RuntimeError('Root-owned service required')
     if sys.argv[1:] == ['--daily']:
         run_daily()
-    elif sys.argv[1:] == ['--patches']:
-        # Initialize apt first, then override policy after all host configuration.
-        import apt
-        import apt_pkg
-        apt_pkg.read_config_file(apt_pkg.config, CONFIG)
+    elif sys.argv[1:] in (['--patches'], ['--all-updates']):
+        configure_patches(sys.argv[1] == '--all-updates')
         sys.argv = ['/usr/bin/unattended-upgrade']
         runpy.run_path('/usr/bin/unattended-upgrade', run_name='__main__')
     elif sys.argv[1:] == []:
