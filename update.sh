@@ -75,6 +75,7 @@ info "Downloading the latest HalfCloud release..."
 curl -fsSL --retry 3 "${SOURCE_URL}" -o "${temporary_dir}/source.tar.gz"
 tar -xzf "${temporary_dir}/source.tar.gz" --strip-components=1 -C "${staging_dir}"
 [[ -f "${staging_dir}/package.json" && -f "${staging_dir}/backend/server.ts" ]] || fail "Downloaded release is incomplete."
+tar -xzf "${temporary_dir}/source.tar.gz" --strip-components=1 -C "${temporary_dir}" --wildcards '*/host/*'
 chown -R "${HALFCLOUD_USER}:${HALFCLOUD_USER}" "${staging_dir}"
 
 info "Installing dependencies..."
@@ -106,9 +107,10 @@ for _ in {1..30}; do
 done
 [[ "${healthy}" == "true" ]] || { journalctl -u halfcloud --no-pager -n 50 >&2; fail "The updated HalfCloud release did not become healthy."; }
 
+bash "${temporary_dir}/host/install-maintenance.sh"
 update_succeeded=true
 service_stopped=false
 switched=false
 rm -rf -- "${BACKUP_DIR}"
 success "HalfCloud was updated successfully"
-info "Docker, Caddy, and application containers were not restarted."
+info "The control-plane release swap does not restart application containers. OS maintenance runs independently."

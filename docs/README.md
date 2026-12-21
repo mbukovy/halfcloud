@@ -7,6 +7,8 @@ HalfCloud operates containerized Apps on a dedicated VPS through a conversationa
 - [HalfCloud capabilities](capabilities.md) is a concise overview of what the product can and cannot do today.
 - [Getting started](getting-started.md) covers the first sign-in, Azure OpenAI configuration, and first deployment.
 - [Operating Apps](operating-applications.md) explains Services, private networking, domains, storage, environment variables, lifecycle actions, and observability.
+- [Branch previews](branch-previews.md) covers fork recipes, seed commands, deployment tokens, and GitHub Actions for pull requests.
+- [VPS security maintenance](vps-maintenance.md) covers OS update checks, opt-in daily Ubuntu security patches, history, and reboot-needed notices.
 - [Install, uninstall, and update](install-uninstall-update.md) documents requirements, exactly what the scripts change, updates, backups, and destructive removal.
 
 ## Understand the system
@@ -29,6 +31,7 @@ HalfCloud 0.1:
 - manages public HTTPS routes, custom domains, and optional per-domain password protection;
 - uses Azure OpenAI or an Azure AI Foundry-compatible endpoint;
 - manages one server and one rootless Docker daemon;
+- checks Ubuntu package updates and supports opt-in automatic security patches;
 - is under active development and is not recommended for production workloads.
 
 The source code is the final authority when documentation and behavior differ. Please report discrepancies while the project is evolving.

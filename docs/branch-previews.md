@@ -1,0 +1,60 @@
+# Branch previews
+
+A fork recipe creates one preview App per branch of an existing repository. For example, include `web` and `db` for pull requests, or save another recipe that also runs `worker`. Different recipes create different previews even for the same branch.
+
+## Create a recipe
+
+1. Expand a verified Git App and select **Fork branch**. You can also use **Settings → API access → New recipe**. The selected Services must be running, with at least one built from Git. If needed, ask HalfCloud to prepare and verify the source App's [update recipes](operating-applications.md) first.
+2. Select the Services and their dependencies. Private DNS names stay the same within the preview network. Published web ports get new public HTTPS addresses. Custom domains, domain passwords, source data and webhooks are not copied. Read-only configuration mounts are unsupported.
+3. Expand **Preview environment** for each Service. Image defaults apply; add `KEY=value` lines for the preview. **Import unprotected values** copies single-line values that are visible to AI. Review endpoints and credentials before saving: branch code can read whatever you provide. Preview overrides are stored locally and protected from AI.
+4. Optionally choose a Service to seed the database, e.g. `npm run db:seed` from `web`. Use a JSON argument array for arguments containing spaces. Commands run directly without shell expansion in a temporary container with the Service's environment and mounts. A Git Service uses the preview network; a supporting Service shares its running container's network so database clients can use localhost. The timeout is five minutes.
+5. Set the **Preview lifetime** in hours (default **24**, range **1–720**). Enter a branch such as `feature/checkout` and choose **Save and deploy branch**, or leave the branch blank to save for later. Once saved, you can also ask chat to deploy a branch with that recipe.
+
+Example for a Postgres Service named `db`:
+
+```dotenv
+POSTGRES_USER=preview
+POSTGRES_DB=preview
+POSTGRES_PASSWORD={{secret:db}}
+```
+
+For `web` (and `worker` if needed):
+
+```dotenv
+DATABASE_URL=postgresql://preview:{{secret:db}}@db:5432/preview
+APP_URL={{url:web}}
+```
+
+Each `{{secret:name}}` generates a fresh random value shared by all references to that name in one preview. `{{url:web}}` resolves to the managed HTTPS URL of the selected `web` Service.
+
+## Automate pull requests
+
+Under **Settings → API access**, pick the recipe and click **Create token**. Copy the token when shown. In the source repository's **Settings → Secrets and variables → Actions**, set:
+
+- Repository secret `HALFCLOUD_TOKEN`: the token for this recipe.
+- Repository variable `HALFCLOUD_URL`: the HalfCloud dashboard origin, e.g. `https://halfcloud.example.com`.
+
+Copy [preview.yml](examples/preview.yml) into `.github/workflows/preview.yml` in that repository. Opening, reopening, or pushing to a same-repository PR deploys its head branch. The workflow serializes runs per PR and skips PRs from external forks. HalfCloud fetches the branch tip itself; no checkout or AI call is required in Actions.
+
+Equivalent request:
+
+```sh
+curl --fail-with-body "$HALFCLOUD_URL/api/deploy" \
+  -H "Authorization: Bearer $HALFCLOUD_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"branch":"feature/checkout"}'
+```
+
+`POST /api/deploy` accepts only `branch`. The token selects the repository and recipe. It cannot change configuration, choose a command, or access other dashboard endpoints. HalfCloud stores the token hash and supports immediate rotation and revocation. A successful response waits for deployment and includes `appId`, `branch`, `commit`, `created`, `updated`, `expiresAt` (UTC), and `urls`. An unchanged commit returns `updated: false` and still renews the lifetime. Expect HTTP 400 for invalid input, 401 for invalid tokens, 409 for conflicts such as concurrent deployments of the same preview, and 502 for a failed rollout.
+
+## What gets reused
+
+Saving snapshots the selected Services' verified build files, readiness paths, deployment strategies, migrations, and supporting image IDs. Keep those supporting images available locally. Private GitHub previews use the source App's read-only deploy key. The first deployment builds the selected Git Services, starts dependencies on fresh storage, checks their running state and Docker health checks, runs saved migrations, seeds once, then starts and verifies the Git Services. For databases without a health check, make the migration or seed command wait for database readiness.
+
+Later pushes use the preview's normal deterministic Git updater. They retain its URLs, environment and data. If you change the preview's Service selection or verified build settings manually, the recipe will refuse to update it. A failed initial deployment attempts to clean up the incomplete preview. If an interruption leaves an incomplete App, delete it before retrying. Failed updates use the normal recovery process; database changes are not rolled back.
+
+## Expiration
+
+Each successful deployment resets the timer. Failed deployments do not renew it. HalfCloud checks expiry at startup and about once per minute, and lets in-progress deployments finish. On expiration it removes the preview's containers, routes, network, checkout, and data. Incomplete cleanup is retried on the next check. The source App, recipe, and token stay available. A later deployment of the same branch creates a fresh preview and runs any seed again.
+
+Previews created before expiration was introduced get 24 hours from the first expiration check. Closing a PR does not immediately remove its preview. Deleting a recipe revokes its token and leaves its previews running until their deadlines. Deleting the source removes its recipes and its deploy key, so private previews can no longer fetch updates.

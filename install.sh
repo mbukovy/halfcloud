@@ -201,6 +201,7 @@ success "Runtime identity and service checks passed"
 
 wait_for 60 2 curl -fsS --max-time 5 "https://${hostname}/api/health" || fail "HTTPS did not become available. Verify that inbound ports 80 and 443 are open, then rerun the installer."
 success "HTTPS configured"
+bash "${temporary_dir}/halfcloud-main/host/install-maintenance.sh"
 
 info ""
 info "HalfCloud is ready."

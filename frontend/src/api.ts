@@ -37,6 +37,7 @@ export interface ContainerInfo {
 
 export interface AppInfo {
   id: string;
+  fork?: { recipeId: string; sourceAppId: string; expiresAt?: string };
   name: string;
   status: 'running' | 'partially_running' | 'stopped' | 'degraded' | 'failed' | 'deploying';
   services: ContainerInfo[];

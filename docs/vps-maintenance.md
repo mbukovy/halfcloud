@@ -1,0 +1,59 @@
+# VPS security maintenance
+
+HalfCloud can check Ubuntu package updates and apply **opt-in, daily security patches** on the VPS it runs on.
+
+## Use it
+
+Expand **VPS maintenance** below the CPU, memory, disk, and uptime metrics. On mobile, open **Server** first. The panel shows:
+
+- pending installed-package updates and the security-update subset;
+- the last successful check and a notice if it is missing or older than 48 hours;
+- whether maintenance is running, failed, or was interrupted;
+- whether Ubuntu requires a reboot;
+- HalfCloud's automatic patch setting and recent maintenance events.
+
+Choose **Enable automatic patches**, review the service-restart implications, and confirm. HalfCloud's setting starts disabled. You can also ask the AI:
+
+- `Does my VPS need security updates?`
+- `Enable automatic OS security updates`
+- `Disable automatic OS security updates`
+- `Does the server need a reboot?`
+
+The AI uses the same status and policy service. Changing the recurring policy requires approval in chat. Enabling schedules future runs; it does not immediately install packages. Disabling does not cancel an already-running patch operation.
+
+## What runs automatically
+
+A systemd timer runs daily between **04:00 and 05:00 in the server's timezone**. Missed runs are caught up after the timer starts, including after reboot. The first installation also queues an initial update check.
+
+Each run refreshes APT package indexes. If HalfCloud automatic patching is enabled, it runs Ubuntu's `unattended-upgrade` with a root-owned configuration restricted to Ubuntu security origins, including ESM security repositories when already available. Ubuntu Pro/ESM access is not provisioned by HalfCloud. Normal update pockets and third-party repositories are excluded from patch installation. Their installed-package updates can still appear in the total pending count.
+
+Package holds, APT preferences, repository access, dependency constraints, and native unattended-upgrade exclusions can leave updates pending. A successful maintenance job means the job completed, not that every available security fix was installed. Review the remaining count.
+
+**OS packages can restart host services and interrupt applications.** HalfCloud does not automatically reboot, upgrade Ubuntu to another release, remove unused packages, or update App container images. Plan a manual reboot using SSH or your VPS provider when required. App and HalfCloud release updates remain separate operations.
+
+Existing Ubuntu or provider-managed automatic updates operate independently. Turning off HalfCloud's patch policy does not disable them. The maintenance installer installs `unattended-upgrades` and its dependencies; distro package defaults still apply. HalfCloud's security-only configuration is used only by its own worker.
+
+## Architecture and history
+
+The control plane stays unprivileged. A separate root-owned socket service accepts only status requests and a boolean automatic-patching setting over `/run/halfcloud-maintenance.sock`. The socket is accessible to `halfcloudrunner`, and the service additionally verifies the connecting process's UID. It accepts no shell commands, package names, file paths, firewall rules, or reboot requests.
+
+The daily worker uses fixed commands and arguments, and shares a metadata lock with the socket service. Scripts and patch configuration live in `/usr/local/lib/halfcloud-maintenance`, owned by root. Policy, last successful counts, and the most recent 50 job/policy events live in `/var/lib/halfcloud-maintenance`, readable only by root. The dashboard displays the latest 15 events. Package-manager output stays in host logs rather than entering chat.
+
+## Install, update, and remove
+
+New installations include the maintenance service. Existing installations gain it by running the [HalfCloud updater](install-uninstall-update.md#update). Local development without the host service shows **Unavailable**; application management remains usable.
+
+The updater refreshes root-owned maintenance files from its separate root-owned source extraction and preserves the saved policy and history. The uninstaller disables scheduling, waits for any active maintenance job to finish, and removes the helper, units, socket, and private maintenance state. Ubuntu package tools and native update policy remain installed; shared system journal and APT/dpkg logs are retained.
+
+## Diagnose maintenance
+
+```bash
+systemctl status halfcloud-maintenance.socket halfcloud-maintenance.service
+systemctl status halfcloud-maintenance-job.timer halfcloud-maintenance-job.service
+systemctl list-timers halfcloud-maintenance-job.timer
+sudo journalctl -u halfcloud-maintenance-job
+```
+
+For an explicit administrator-triggered retry, run `sudo systemctl start halfcloud-maintenance-job.service`. This refreshes indexes and also installs security patches if the HalfCloud policy is enabled.
+
+Failures preserve the last successful timestamp and counts and add an error. An interrupted job is detected from its durable start event and worker lock. Routine patching reduces exposure to known OS vulnerabilities; it does not assess firewall/SSH policy, provision backups, scan applications, guarantee security, or provide external notifications.

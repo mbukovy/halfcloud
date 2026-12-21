@@ -87,6 +87,23 @@ test('limits bind mounts to application-relative paths', () => {
   }
 });
 
+test('preview cleanup only removes the preview containers and removes initialization helpers first', async () => {
+  const appId = `app_${crypto.randomUUID()}`;
+  const docker = Object.create(DockerService.prototype);
+  const removed = [];
+  docker.docker = {
+    listContainers: async () => [
+      { Id: 'preview', Labels: { 'halfcloud.app.id': appId, 'halfcloud.managed': 'true' } },
+      { Id: 'seed', Labels: { 'halfcloud.app.id': appId, 'halfcloud.operation': 'service-initialization' } },
+      { Id: 'source', Labels: { 'halfcloud.app.id': `app_${crypto.randomUUID()}`, 'halfcloud.managed': 'true' } },
+      { Id: 'unmanaged', Labels: { 'halfcloud.app.id': appId } },
+    ],
+    getContainer: (id) => ({ remove: async (options) => removed.push({ id, ...options }) }),
+  };
+  await docker.removeForkContainers(appId);
+  assert.deepEqual(removed, [{ id: 'seed', force: true, v: true }, { id: 'preview', force: true, v: true }]);
+});
+
 test('copy configuration shares managed bind directories and named volumes but rejects foreign storage', async (t) => {
   const appsDir = await mkdtemp(path.join(tmpdir(), 'halfcloud-shared-storage-'));
   t.after(() => rm(appsDir, { recursive: true, force: true }));

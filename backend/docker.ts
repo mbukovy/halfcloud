@@ -1199,7 +1199,7 @@ export class DockerService {
     };
   }
 
-  async getContainerCopyConfiguration(id: string) {
+  async getContainerCopyConfiguration(id: string, freshStorage = false) {
     const inspection = await (await this.managedContainer(id)).inspect();
     const serviceId = inspection.Config.Labels?.['halfcloud.service.id'];
     const appId = inspection.Config.Labels?.['halfcloud.app.id'];
@@ -1215,6 +1215,12 @@ export class DockerService {
         if (source !== mount.Source || managedBindPath(appRoot, relative) !== source) throw new Error('Bind mount is outside the managed App directory');
         volumes[relative] = mount.Destination;
       } else if (mount.Type === 'volume' && mount.Name) {
+        // For a fork even anonymous image volumes become new managed volumes.
+        // The source name is only a grouping key for sharing within the fork.
+        if (freshStorage) {
+          sharedVolumes[mount.Name] = mount.Destination;
+          continue;
+        }
         const volume = await this.managedVolume(mount.Name);
         if (volume.Labels?.['halfcloud.app.id'] !== appId) throw new Error('Volume is not owned by the source App');
         sharedVolumes[mount.Name] = mount.Destination;
@@ -1247,6 +1253,35 @@ export class DockerService {
   }
 
   private reservedStagingPorts = new Set<number>();
+
+  async withAvailablePorts<T>(targets: string[], create: (ports: PortMap) => Promise<T>) {
+    const ports: PortMap = {};
+    try {
+      for (const target of targets) ports[await this.reserveStagingPort()] = target;
+      return await create(ports);
+    } finally {
+      for (const port of Object.keys(ports)) this.reservedStagingPorts.delete(Number(port));
+    }
+  }
+
+  async removeForkFiles(appId: string, serviceIds: string[]) {
+    if (!/^app_[a-f0-9-]{36}$/.test(appId) || serviceIds.some((id) => !/^service_[a-f0-9-]{36}$/.test(id))) throw new Error('Invalid preview identifiers');
+    for (const id of [appId, ...serviceIds]) await rm(path.join(this.appsDir, id), { recursive: true, force: true });
+  }
+
+  async removeForkContainers(appId: string) {
+    appNetworkName(appId);
+    const containers = await this.docker.listContainers({ all: true, filters: { label: [`halfcloud.app.id=${appId}`] } });
+    const owned = containers.filter(({ Labels }) => Labels?.['halfcloud.app.id'] === appId && (
+      Labels['halfcloud.managed'] === 'true' || Labels['halfcloud.operation'] === 'service-initialization'
+    ));
+    // Remove seed/migration helpers first, including those left after a restart.
+    for (const { Id } of owned.sort((a, b) => Number(!!a.Labels['halfcloud.managed']) - Number(!!b.Labels['halfcloud.managed']))) {
+      await this.docker.getContainer(Id).remove({ force: true, v: true }).catch((error: { statusCode?: number }) => {
+        if (error.statusCode !== 404) throw error;
+      });
+    }
+  }
 
   private async reserveStagingPort() {
     // Reservations cover the interval before Docker has persisted PortBindings.

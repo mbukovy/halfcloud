@@ -157,8 +157,8 @@ async function fixture(t, { verify = true } = {}) {
   );
   const applications = makeApplications();
   t.mock.method(applications, 'drainDeployment', async () => { events.push('drain'); });
-  const wait = t.mock.method(applications, 'waitForService', async (_appId, serviceId, imageId, healthPath, singleProbe = false) => {
-    const service = await applications.service(app.id, serviceId);
+  const wait = t.mock.method(applications, 'waitForService', async (appId, serviceId, imageId, healthPath, singleProbe = false) => {
+    const service = await applications.service(appId, serviceId);
     assert.equal((await runtime.inspectContainer(service.id)).imageId, imageId);
     assert.equal(healthPath, service.name === 'web' ? '/ready' : null);
     events.push(`${singleProbe ? 'probe' : 'health'}:${service.name}`);
@@ -195,6 +195,192 @@ async function fixture(t, { verify = true } = {}) {
   caddy.sync.mock.resetCalls();
   return { directory, repositoriesDir, checkout, apps, app, repositories, runtime, domains, environment, applications, makeApplications, git, resolveHost, events, built, previousUpdates, previousServices, caddy, wait };
 }
+
+async function previewFixture(t) {
+  const f = await fixture(t);
+  const { runtime, applications, repositories, repositoriesDir, apps, app, events } = f;
+  const [web, worker, db] = runtime.services;
+  const dbImage = `sha256:${'d'.repeat(64)}`;
+  runtime.builds.set(db.image, dbImage);
+  runtime.builds.set(dbImage, dbImage);
+  db.mounts.sharedVolumes.production = '/data';
+  worker.mounts.sharedVolumes.production = '/queue';
+  await applications.configureServiceUpdateCommand(app.id, 'web', ['migrate']);
+  const input = { name: 'PR', sourceAppId: app.id, services: [
+    { serviceId: web.serviceId, environment: { BASE_URL: '{{url:web}}', DB: 'redis://:{{secret:db}}@redis' } },
+    { serviceId: db.serviceId, environment: { PASSWORD: '{{secret:db}}' } },
+  ], seed: { serviceId: web.serviceId, command: ['seed'] } };
+  const summary = await applications.saveForkRecipe(input);
+  assertSafeResult(summary);
+  assert.deepEqual(summary.services, ['redis', 'web']);
+  t.after(() => applications.forkRecipes.close());
+  const recipe = applications.forkRecipes.get(summary.id);
+  t.mock.method(repositories, 'cloneFork', async (id) => {
+    const { source } = await apps.get(id);
+    for (const name of ['web', 'worker']) {
+      const context = path.join(repositoriesDir, id, 'repository', name);
+      await mkdir(context, { recursive: true });
+      await writeFile(path.join(context, 'index.js'), source.branch);
+    }
+    return apps.update(id, { source: { ...source, resolvedCommit: currentCommit } });
+  });
+  const created = [];
+  const create = runtime.createContainer.bind(runtime);
+  runtime.createContainer = async (options) => {
+    created.push(options);
+    return create(options);
+  };
+  runtime.withAvailablePorts = (targets, create) => create(Object.fromEntries(targets.map((target, i) => [11000 + i, target.split('/')[0]])));
+  runtime.runServiceInitializationCommand = async (id, [command], network) => {
+    const service = runtime.services.find((s) => s.id === id);
+    assert.notEqual(service.appId, app.id);
+    assert.equal(service.name, 'web');
+    assert.equal(network, 'app');
+    assert.equal(runtime.services.find((s) => s.appId === service.appId && s.name === 'redis').state, 'running');
+    if (command === 'seed') assert.equal(service.state, 'exited');
+    events.push(command);
+  };
+  runtime.deleteAppNetwork = t.mock.fn(async () => {});
+  runtime.removeForkContainers = t.mock.fn(async (id) => { runtime.services = runtime.services.filter((s) => s.appId !== id); });
+  runtime.removeForkFiles = t.mock.fn(async () => {});
+  runtime.listManagedVolumes = async () => [{ name: 'production', appId: app.id, application: db.serviceId }];
+  runtime.deleteManagedVolume = t.mock.fn(async () => {});
+  return { ...f, input, recipe, created, worker };
+}
+
+test('branch previews reuse saved builds, isolate storage and environment, and only seed once across pushes', async (t) => {
+  const { applications, recipe, app, events, runtime, created, apps, environment, repositories } = await previewFixture(t);
+  const initial = structuredClone(runtime.services);
+  const branch = 'feature/checkout';
+  const first = applications.deployFork(recipe, branch);
+  await assert.rejects(applications.deployFork(recipe, branch), /already deploying/);
+  const preview = await first;
+  assertSafeResult(preview);
+  assert.equal(preview.created, true);
+  assert.equal(Date.parse(preview.expiresAt) - Date.parse((await apps.get(preview.appId)).deployment.updatedAt) >= 86_399_000, true);
+  assert.equal(preview.commit, currentCommit);
+  assert.equal((await apps.get(preview.appId)).source.branch, branch);
+  assert.deepEqual(created.map((s) => s.serviceName), ['redis', 'web']);
+  const [db, web] = created;
+  assert.deepEqual(db.namedVolumes, { 'data-0': '/data' });
+  assert.deepEqual(db.sharedVolumes, {});
+  assert.equal(web.environment.BASE_URL, preview.urls[0]);
+  assert.equal(web.environment.DB, `redis://:${db.environment.PASSWORD}@redis`);
+  assert.ok(!web.environment.API_KEY);
+  assert.ok((await environment.list(web.serviceId)).every((variable) => variable.protectedFromAI));
+  assert.equal(web.ports[11000], '3000');
+  assert.notEqual(web.serviceId, initial[0].serviceId);
+  assert.deepEqual(events.filter((event) => ['migrate', 'seed'].includes(event)), ['migrate', 'seed']);
+  assert.equal((await repositories.getServiceUpdates(preview.appId))[0].healthPath, '/ready');
+  await apps.renameApp(preview.appId, 'Renamed preview');
+  const updated = await applications.deployFork(recipe, branch);
+  assert.equal(updated.appId, preview.appId);
+  assert.equal(updated.commit, nextCommit);
+  assert.equal(updated.created, false);
+  const renewed = await applications.deployFork(recipe, branch);
+  assert.equal(renewed.updated, false);
+  assert.ok(renewed.expiresAt > updated.expiresAt);
+  assert.deepEqual(events.filter((event) => ['migrate', 'seed'].includes(event)), ['migrate', 'seed', 'migrate']);
+  assert.deepEqual(runtime.services.filter((s) => s.appId === app.id), initial);
+  assert.equal((await apps.get(app.id)).source.currentCommit, currentCommit);
+  const another = await applications.deployFork(recipe, 'feature-checkout');
+  assert.notEqual(another.appId, preview.appId);
+  assert.notEqual(created[2].environment.PASSWORD, db.environment.PASSWORD);
+  await applications.configureServiceUpdateCommand(preview.appId, 'web', ['changed']);
+  await assert.rejects(applications.deployFork(recipe, branch), /settings have changed/);
+});
+
+test('all-Service preview shares only new volumes, and rejects an omitted seed runner or unverified selection', async (t) => {
+  const { applications, created, input, worker, runtime } = await previewFixture(t);
+  const services = [...input.services, { serviceId: worker.serviceId, environment: {} }];
+  await assert.rejects(applications.saveForkRecipe({ ...input, services: services.slice(1) }), /seed command/);
+  await assert.rejects(applications.saveForkRecipe({ ...input, services: [services[1]] }), /verified Git/);
+  await assert.rejects(applications.saveForkRecipe({ ...input, services: [{ serviceId: 'service_other' }] }), /source App/);
+  const { id } = await applications.saveForkRecipe({ ...input, services, seed: undefined });
+  const result = await applications.deployFork(applications.forkRecipes.get(id), 'main');
+  assert.notEqual(result.appId, input.sourceAppId);
+  assert.equal(created.length, 3);
+  assert.deepEqual(created[2].sharedVolumes, { [`halfcloud-${created[0].serviceId}-data-0`]: '/queue' });
+  runtime.builds.set(worker.image, 'wrong');
+  await assert.rejects(applications.saveForkRecipe({ ...input, services }), /Verify the deployment/);
+});
+
+test('failed initialization removes only the incomplete preview and permits a clean retry', async (t) => {
+  const { applications, apps, recipe, runtime } = await previewFixture(t);
+  const before = structuredClone(runtime.services);
+  const original = runtime.runServiceInitializationCommand;
+  runtime.runServiceInitializationCommand = async (_, [cmd]) => { if (cmd === 'seed') throw new Error(secret); };
+  await assert.rejects(applications.deployFork(recipe, 'feature/fail'), /seeding the database/);
+  assert.equal((await apps.list()).length, 1);
+  assert.deepEqual(runtime.services, before);
+  assert.equal(runtime.deleteManagedVolume.mock.callCount(), 0);
+  assert.equal(runtime.removeForkFiles.mock.callCount(), 1);
+  runtime.runServiceInitializationCommand = original;
+  assert.equal((await applications.deployFork(recipe, 'feature/fail')).created, true);
+});
+
+test('a database-side seed uses the running preview dependency network, not the source', async (t) => {
+  const { applications, input, runtime } = await previewFixture(t);
+  const seed = { serviceId: input.services[1].serviceId, command: ['redis-cli', 'SET', 'demo', 'yes'] };
+  const { id } = await applications.saveForkRecipe({ ...input, seed });
+  const command = t.mock.method(runtime, 'runServiceInitializationCommand', async () => {});
+  const result = await applications.deployFork(applications.forkRecipes.get(id), 'test/db');
+  const db = runtime.services.find((s) => s.appId === result.appId && s.name === 'redis');
+  assert.deepEqual(command.mock.calls.at(-1).arguments, [db.id, seed.command, 'service']);
+});
+
+test('expired previews are cleaned up after restart and a later deploy starts fresh with the same recipe and token', async (t) => {
+  const f = await previewFixture(t);
+  const { applications, apps, input, runtime, events, makeApplications } = f;
+  const { id, ttlHours } = await applications.saveForkRecipe({ ...input, ttlHours: 3 });
+  assert.equal(ttlHours, 3);
+  const recipe = applications.forkRecipes.get(id);
+  const { token } = applications.forkRecipes.issueToken(id);
+  const branch = 'test/expiration';
+  const before = Date.now();
+  const preview = await applications.deployFork(recipe, branch);
+  assert.ok(Date.parse(preview.expiresAt) >= before + 3 * 3_600_000);
+  const app = await apps.get(preview.appId);
+  const volume = { appId: app.id, application: app.fork.serviceIds[0], name: 'preview-volume' };
+  runtime.listManagedVolumes = async () => [volume, { appId: input.sourceAppId, name: 'production' }];
+  await apps.update(app.id, { fork: { ...app.fork, expiresAt: new Date(Date.now() - 1).toISOString() } });
+  const restarted = makeApplications();
+  await restarted.expireForks();
+  assert.deepEqual((await apps.list()).map((item) => item.id), [input.sourceAppId]);
+  assert.deepEqual(runtime.removeForkContainers.mock.calls[0].arguments, [app.id]);
+  assert.deepEqual(runtime.deleteManagedVolume.mock.calls.map((call) => call.arguments), [[volume.name]]);
+  assert.deepEqual(new Set(runtime.removeForkFiles.mock.calls[0].arguments[1]), new Set(app.fork.serviceIds));
+  assert.deepEqual(applications.forkRecipes.authenticate(`Bearer ${token}`), recipe);
+  const again = await applications.deployFork(recipe, branch);
+  assert.equal(again.created, true);
+  assert.notEqual(again.appId, app.id);
+  assert.equal(events.filter((event) => event === 'seed').length, 2);
+});
+
+test('an expiration sweep grants legacy previews a day and skips an in-progress update', async (t) => {
+  const { applications, apps, recipe, repositories, runtime } = await previewFixture(t);
+  const result = await applications.deployFork(recipe, 'test/legacy');
+  const app = await apps.get(result.appId);
+  const legacy = { recipeId: app.fork.recipeId, sourceAppId: app.fork.sourceAppId };
+  await apps.update(app.id, { fork: legacy });
+  const before = Date.now();
+  await applications.expireForks();
+  const migrated = await apps.get(app.id);
+  assert.ok(Date.parse(migrated.fork.expiresAt) >= before + 24 * 3_600_000);
+  let entered, release;
+  const refreshing = new Promise((resolve) => { entered = resolve; });
+  const paused = new Promise((resolve) => { release = resolve; });
+  const refresh = repositories.refresh.bind(repositories);
+  t.mock.method(repositories, 'refresh', async (id) => { entered(); await paused; return refresh(id); });
+  const deploy = applications.deployFork(recipe, 'test/legacy');
+  await refreshing;
+  try {
+    await apps.update(app.id, { fork: { ...migrated.fork, expiresAt: new Date(Date.now() - 1).toISOString() } });
+    await applications.expireForks();
+    assert.equal(runtime.removeForkContainers.mock.callCount(), 0);
+  } finally { release(); }
+  assert.ok(Date.parse((await deploy).expiresAt) > Date.now());
+});
 
 test('blue/green stages stopped candidates, migrates, checks private readiness and switches before draining old containers', async (t) => {
   const f = await fixture(t);
@@ -563,7 +749,10 @@ test('first verified deployment records distinct per-Service recipes and images 
     serviceId: f.runtime.services[index].serviceId, healthPath: index === 0 ? '/ready' : null,
   })));
   assert.equal((await f.apps.get(f.app.id)).source.currentCommit, currentCommit);
-  assert.deepEqual(f.events, ['health:web', 'health:worker', 'probe:web', 'probe:worker', 'saveServiceUpdates']);
+  // Services are checked concurrently within each verification phase.
+  assert.deepEqual(f.events.slice(0, 2).sort(), ['health:web', 'health:worker']);
+  assert.deepEqual(f.events.slice(2, 4).sort(), ['probe:web', 'probe:worker']);
+  assert.deepEqual(f.events.slice(4), ['saveServiceUpdates']);
   assert.equal((await f.applications.verifyGitDeployment(f.app.id, undefined, '/ready')).firstDeployment, false);
   assertSafeResult(await f.applications.getApp(f.app.id, false));
 });

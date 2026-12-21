@@ -10,6 +10,7 @@ An **App** is the primary unit in HalfCloud. It contains one or more **Services*
 
 - Create a single-service App from an existing container image.
 - Clone, inspect, build, and deploy a public HTTPS Git repository.
+- Deploy [branch previews](branch-previews.md) with selected Services, fresh storage, and optional database seeding from the dashboard, chat, or GitHub Actions.
 - Create a multi-service App, such as WordPress with MySQL.
 - Add a database, cache, queue, worker, or other Service to an existing App.
 - Give every App an immutable internal ID and a separately editable display name.
@@ -73,6 +74,14 @@ Renaming an App changes only its HalfCloud display name. It does not rename or r
 - Update the control plane with a short service restart while deployed Apps continue running.
 - Roll back the control-plane release automatically when its post-update health check fails.
 
+### Maintain the VPS operating system
+
+- Check pending Ubuntu package and security updates daily.
+- Enable or disable recurring security-only patching with approval.
+- Show maintenance history, failures, stale checks, and reboot-required notices in the dashboard and chat.
+
+OS patching may restart host services; reboots remain manual. Native Ubuntu update policies operate independently. See [VPS security maintenance](vps-maintenance.md).
+
 ## How actions are controlled
 
 The AI does not receive a terminal, SSH access, or a general Docker API. It can use only HalfCloud's built-in tools, whose inputs are validated by the server. Selected high-impact operations pause for approval, including running a one-shot Service command, deleting an App, removing a Service, deleting a volume, repairing storage ownership, and removing route password protection.
@@ -83,7 +92,6 @@ See [Why is it safe?](why-is-it-safe.md) for the complete security model and its
 
 HalfCloud 0.1 is intended for Apps on one dedicated server. It does not currently:
 
-- automatically deploy new Git commits;
 - move a Service between Apps;
 - connect Services across Apps through private networking;
 - provide shared databases across Apps;

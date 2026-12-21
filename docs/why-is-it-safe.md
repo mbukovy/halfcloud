@@ -4,7 +4,7 @@ The short answer is that HalfCloud is designed to be safer than giving an AI age
 
 It does not make arbitrary containers, language models, or an internet-facing server inherently safe. HalfCloud 0.1 is an early preview and should not be used for production workloads.
 
-## No root at runtime
+## Unprivileged control plane
 
 The installer runs as root because it must install packages, create accounts, and register services. The HalfCloud control plane itself runs as the dedicated `halfcloudrunner` user, which is not added to the `sudo` or `docker` groups.
 
@@ -17,6 +17,8 @@ Its systemd service also applies:
 - restrictions on set-user-ID and set-group-ID transitions.
 
 The separate Caddy service retains the host privileges needed to accept public traffic. Its admin endpoint is bound to localhost.
+
+VPS maintenance uses a separate root-owned helper and daily worker. The helper accepts only status reads and a boolean opt-in security-patching policy over a permission-restricted Unix socket, with peer-UID verification. It does not expose commands or file paths. The worker invokes fixed APT/Ubuntu unattended-upgrade operations with security-only origins and automatic reboot disabled. Maintenance files are copied from a root-owned release extraction, not the runtime user's writable installation. Changing the recurring policy through AI requires approval; package scripts still run as root and can restart host services. See [VPS security maintenance](vps-maintenance.md).
 
 ## Rootless Docker
 

@@ -12,7 +12,10 @@ import { ChatConflictError, ChatRuns } from './chat-runs.js';
 import { GitRepositoryError } from './repositories.js';
 import { GitHubWebhookError } from './github-webhooks.js';
 import { githubWebhookReceiver } from './github-webhook-routes.js';
+import { deployBranch, forkManagement } from './fork-routes.js';
+import { ForkError } from './fork-recipes.js';
 import { getServerStats } from './metrics.js';
+import { maintenance } from './maintenance.js';
 import { credentialsSchema, llmProviderSchema } from './llm/types.js';
 import { listModels, providerMetadata, testModel } from './llm/index.js';
 import type { LlmCredentials } from './llm/types.js';
@@ -26,8 +29,17 @@ const conversations = new ConversationStore();
 const chatRuns = new ChatRuns(conversations);
 const docker = new ApplicationService(new DockerService());
 await docker.assertRootless();
+const expirePreviews = () => docker.expireForks().catch((error) => console.error('Could not check preview expiration:', error));
+await expirePreviews();
 await docker.recoverUpdates();
 await docker.syncRoutes();
+function schedulePreviewExpiration() {
+  setTimeout(async () => {
+    await expirePreviews();
+    schedulePreviewExpiration();
+  }, 60_000).unref();
+}
+schedulePreviewExpiration();
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 async function resolveLlmCredentials(value: unknown): Promise<LlmCredentials> {
@@ -90,11 +102,13 @@ app.post('/api/auth/logout', auth.middleware, (_request, response) => {
   response.status(204).end();
 });
 
+app.post('/api/deploy', deployBranch(docker));
 app.use('/api', (request, response, next) => {
   if (request.path === '/health' || request.path.startsWith('/auth/')) return next();
   auth.middleware(request, response, next);
 });
 
+app.use('/api/fork-recipes', forkManagement(docker));
 app.get('/api/settings', async (_request, response) => response.json(await settings.publicValue()));
 app.get('/api/settings/instance', async (_request, response) => response.json(await settings.getInstance()));
 app.put('/api/settings/instance', async (request, response) => response.json(await settings.saveInstance(request.body)));
@@ -122,6 +136,14 @@ app.put('/api/settings/llm', async (request, response) => {
   response.json(await settings.save({ ...credentials, model, capabilities, verifiedAt: new Date().toISOString() }));
 });
 app.get('/api/server/stats', async (_request, response) => response.json({ ...(await getServerStats()), docker: await docker.getRuntimeInfo() }));
+app.get('/api/server/maintenance', async (_request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.json(await maintenance.getStatus());
+});
+app.put('/api/server/maintenance', async (request, response) => {
+  const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
+  response.json(await maintenance.setPolicy(enabled));
+});
 app.get('/api/apps', async (_request, response) => response.json(await docker.listApps()));
 app.get('/api/apps/:appId', async (request, response) => response.json(await docker.getApp(request.params.appId)));
 app.patch('/api/apps/:appId', async (request, response) => response.json(await docker.renameApp(request.params.appId, z.string().min(1).max(128).parse(request.body?.name))));
@@ -297,7 +319,7 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
   console.error(error instanceof Error ? error.message : error);
   const status = error instanceof ZodError ? 400
     : error instanceof AppBusyError || error instanceof ChatConflictError ? 409
-    : error instanceof GitHubWebhookError ? error.status
+    : error instanceof GitHubWebhookError || error instanceof ForkError ? error.status
     : error instanceof GitRepositoryError
       ? error.code === 'invalid_url' ? 400 : error.code === 'not_found' ? 404 : error.code === 'authentication_required' ? 409 : 502
       : 500;

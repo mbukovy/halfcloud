@@ -9,6 +9,7 @@ import { RouteAccessRequestStore, assertBasicAuthPassword, assertBasicAuthUserna
 import { RedirectStore } from './redirects.js';
 import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normalizeRepositoryUrl, type RepositoryUpdateRun, type ServiceUpdateRecipe } from './repositories.js';
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
+import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
 
 export class AppBusyError extends Error {
   readonly code = 'app_busy';
@@ -19,6 +20,8 @@ export class ApplicationService {
   private readonly updatingApps = new Set<string>();
   private readonly environmentOperations = new Map<string, Promise<void>>();
   private webhookService?: GitHubWebhookService;
+  private recipeStore?: ForkRecipeStore;
+  private readonly deployingForks = new Set<string>();
   private readonly deploymentRoutes = new Map<string, Map<string, string>>();
   private routeOperation: Promise<void> = Promise.resolve();
 
@@ -33,6 +36,8 @@ export class ApplicationService {
     private readonly repositories = new RepositoryService(apps),
     private readonly redirects = new RedirectStore(),
   ) {}
+
+  get forkRecipes() { return this.recipeStore ??= new ForkRecipeStore(this.apps.dataDir); }
 
   get githubWebhooks() {
     return this.webhookService ??= new GitHubWebhookService({
@@ -242,12 +247,218 @@ export class ApplicationService {
     });
   }
 
-  async updateGitApp(appIdOrName: string, onProgress?: (progress: DeploymentProgress) => void) {
+  async saveForkRecipe(input: ForkInput) {
+    return this.withRepositoryOperation(input.sourceAppId, async (app) => {
+      if (app.id !== input.sourceAppId || app.fork || !app.source?.currentCommit) throw new ForkError('Choose a verified source Git App');
+      const updates = await this.repositories.getServiceUpdates(app.id);
+      const containers = await this.docker.listContainers(false);
+      const services: ForkService[] = [];
+      for (const selected of input.services) {
+        const source = containers.find((item) => item.appId === app.id && item.serviceId === selected.serviceId);
+        if (!source || source.state !== 'running') throw new ForkError('Choose running Services from the source App');
+        const config = await this.docker.getContainerCopyConfiguration(source.id, true);
+        const { imageId } = await this.docker.inspectContainer(source.id);
+        const update = updates.find((entry) => entry.serviceId === source.serviceId);
+        if ((update || config.image.startsWith('halfcloud/app-')) && (!update || update.commit !== app.source.currentCommit || update.image !== config.image || update.imageId !== imageId)) {
+          throw new ForkError(`Verify the deployment of ${source.name} before saving this recipe`);
+        }
+        services.push({ ...selected, name: source.name, imageId, update, volumes: config.volumes, sharedVolumes: config.sharedVolumes,
+          targets: source.ports.map((port) => `${port.container}/${port.protocol}`) });
+      }
+      if (!services.some((s) => s.update)) throw new ForkError('Select at least one verified Git Service');
+      if (input.seed && !services.some((s) => s.serviceId === input.seed!.serviceId)) throw new ForkError('Run the seed command from a selected Service');
+      const publicServices = services.filter((s) => s.targets.some((port) => port.endsWith('/tcp')));
+      forkEnvironments(services, new Map(publicServices.map((s) => [s.name, 'https://preview'])));
+      // Preserve the verified order for migrations, independently of checkbox order.
+      const order = updates.map((entry) => entry.serviceId);
+      services.sort((a, b) => order.indexOf(a.serviceId) - order.indexOf(b.serviceId));
+      return this.forkRecipes.save({ ...input, repository: app.source.url, services });
+    });
+  }
+
+  async deployFork(recipe: ForkRecipe, branch: string) {
+    const key = `${recipe.id}:${branch}`;
+    if (this.deployingForks.has(key)) throw new AppBusyError('This branch is already deploying');
+    this.deployingForks.add(key);
+    try {
+      const apps = await this.apps.list();
+      const source = apps.find((app) => app.id === recipe.sourceAppId);
+      if (!source?.source || source.source.url !== recipe.repository || source.fork) throw new ForkError('Source App is no longer available');
+      let existing = apps.find((app) => app.fork?.recipeId === recipe.id && app.source?.branch === branch);
+      if (existing && this.forkExpired(existing) && await this.expireFork(existing.id)) existing = undefined;
+      if (existing && !existing.source?.currentCommit) throw new ForkError('An incomplete preview exists. Delete it before retrying.');
+      const result = existing ? await this.updateGitApp(existing.id, undefined, { recipe, branch }) : await this.createFork(source, recipe, branch);
+      const app = await this.getApp(result.appId, false);
+      return { appId: app.id, branch, commit: result.commit, created: !existing, updated: result.updated, expiresAt: app.fork!.expiresAt!,
+        urls: app.services.flatMap((s) => s.domains.filter((d) => d.managed).map((d) => `https://${d.hostname}`)) };
+    } finally {
+      this.deployingForks.delete(key);
+    }
+  }
+
+  private forkExpired(app: AppRecord) {
+    return !!app.fork?.expiresAt && Date.parse(app.fork.expiresAt) <= Date.now();
+  }
+
+  async expireForks() {
+    for (const app of await this.apps.list()) {
+      if (!app.fork || (app.fork.expiresAt && !this.forkExpired(app))) continue;
+      try {
+        await this.expireFork(app.id);
+      } catch (error) {
+        if (!(error instanceof AppBusyError)) console.error(`Could not expire preview ${app.id}:`, error);
+      }
+    }
+  }
+
+  private expireFork(appId: string) {
+    return this.withRepositoryOperation(appId, async (app) => {
+      if (app.id !== appId || !app.fork) return false;
+      // Existing previews get a full lifetime when expiration is first enabled.
+      if (!app.fork.expiresAt) {
+        await this.apps.update(app.id, { fork: { ...app.fork, expiresAt: forkExpiration(app.fork.ttlHours) } });
+        return false;
+      }
+      if (!this.forkExpired(app)) return false;
+      await this.removeFork(app);
+      return true;
+    }, { allowPendingRecovery: true });
+  }
+
+  private async removeFork(app: AppRecord) {
+    this.updatingApps.add(app.id);
+    try {
+      const volumes = (await this.docker.listManagedVolumes({ appId: app.id })).filter((volume) => volume.appId === app.id);
+      const containers = (await this.docker.listContainers(false)).filter((container) => container.appId === app.id);
+      const serviceIds = [...new Set([
+        ...(app.fork!.serviceIds ?? []), ...containers.map((container) => container.serviceId), ...volumes.map((volume) => volume.application),
+      ].filter((id): id is string => !!id && /^service_[a-f0-9-]{36}$/.test(id)))];
+      // Persist ownership before removing containers, so a later sweep can retry file cleanup.
+      const expiresAt = this.forkExpired(app) ? app.fork!.expiresAt : new Date().toISOString();
+      await this.apps.update(app.id, { fork: { ...app.fork!, serviceIds, expiresAt } });
+      if (process.env.HALFCLOUD_HOSTNAME) await this.githubWebhooks.remove(app.id);
+      await this.docker.removeForkContainers(app.id);
+      await this.setDeploymentRoutes(app.id, undefined);
+      await this.docker.deleteAppNetwork(app.id);
+      for (const volume of volumes) await this.docker.deleteManagedVolume(volume.name);
+      await this.docker.removeForkFiles(app.id, serviceIds);
+      await this.repositories.delete(app.id);
+      await this.apps.deleteApp(app.id);
+    } finally {
+      this.updatingApps.delete(app.id);
+    }
+  }
+
+  private async createFork(source: AppRecord, recipe: ForkRecipe, branch: string) {
+    const plan = recipe.services.map((service) => ({
+      service, serviceId: `service_${randomUUID()}`, containerId: '', hostname: '', update: undefined as ServiceUpdateRecipe | undefined,
+    }));
+    const ttlHours = recipe.ttlHours ?? defaultForkTtlHours;
+    const app = await this.apps.create(forkName(recipe, branch), {
+      fork: { recipeId: recipe.id, sourceAppId: source.id, ttlHours, expiresAt: forkExpiration(ttlHours), serviceIds: plan.map((item) => item.serviceId) },
+      source: { ...source.source!, branch, resolvedCommit: undefined, currentCommit: undefined },
+      deployment: { status: 'in_progress', stage: 'cloning', updatedAt: new Date().toISOString() },
+    });
+    this.repositoryOperations.add(app.id);
+    this.updatingApps.add(app.id);
+    let stage = 'cloning the branch';
+    try {
+      const checkout = await this.repositories.cloneFork(app.id);
+      const commit = checkout.source?.resolvedCommit;
+      if (checkout.source?.branch !== branch || !commit) throw new Error('Checkout does not match the requested branch');
+      const urls = new Map<string, string>();
+      for (const [i, item] of plan.entries()) {
+        const { service } = item;
+        if (!service.targets.some((target) => target.endsWith('/tcp'))) continue;
+        item.hostname = this.defaultHostname(`${service.name.slice(0, 32)}-${app.id.slice(4, 12)}-${i}`);
+        await this.assertHostnameAvailable(item.hostname);
+        urls.set(service.name, `https://${item.hostname}`);
+      }
+      const environments = forkEnvironments(recipe.services, urls);
+      for (const item of plan) {
+        const { service, serviceId } = item;
+        if (!service.update) continue;
+        stage = `building ${service.name}`;
+        item.update = { ...await this.buildSavedService(app.id, service.update), serviceId };
+      }
+      await this.repositories.setStage(app.id, 'deploying', 'Preparing preview Services');
+      const volumeNames = new Map<string, string>();
+      for (const [i, item] of plan.entries()) {
+        const { service, serviceId, hostname, update } = item;
+        stage = `creating ${service.name}`;
+        const environment = environments[i]!;
+        const image = update?.image ?? service.imageId;
+        await this.docker.assertImageIdentity(image, update?.imageId ?? service.imageId);
+        const created = await this.docker.withAvailablePorts(service.targets, (ports) => this.docker.createContainer({
+          appId: app.id, serviceId, serviceName: service.name, publicName: service.name, hostname,
+          name: `hc_${app.id.slice(4, 12)}_${serviceId.slice(8, 16)}`, image,
+          ports, environment, ...forkStorage(service, serviceId, volumeNames), start: false,
+        }));
+        item.containerId = created.id;
+        await this.environment.initialize(serviceId, environment, true);
+        if (hostname) await this.domains.initialize(serviceId, hostname);
+      }
+      stage = 'starting dependencies';
+      const dependencies = plan.filter((item) => !item.update);
+      for (const item of dependencies) await this.docker.startContainer(item.containerId);
+      for (const item of dependencies) await this.waitForService(app.id, item.serviceId, item.service.imageId, null);
+      await this.repositories.setStage(app.id, 'initializing', 'Initializing preview');
+      for (const { service, update, containerId } of plan) {
+        if (!update?.preDeployCommand) continue;
+        stage = `running migrations for ${service.name}`;
+        await this.docker.runServiceInitializationCommand(containerId, update.preDeployCommand, 'app');
+      }
+      if (recipe.seed) {
+        stage = 'seeding the database';
+        const runner = plan.find((item) => item.service.serviceId === recipe.seed!.serviceId)!;
+        await this.docker.runServiceInitializationCommand(runner.containerId, recipe.seed.command, runner.update ? 'app' : 'service');
+      }
+      stage = 'starting preview Services';
+      for (const item of plan) if (item.update) await this.docker.startContainer(item.containerId);
+      await this.syncRoutes();
+      stage = 'checking preview health';
+      await this.repositories.setStage(app.id, 'verifying', 'Checking preview health');
+      const updates = plan.flatMap((item) => item.update ?? []);
+      await Promise.all(updates.map((u) => this.waitForService(app.id, u.serviceId, u.imageId, u.healthPath)));
+      await Promise.all(plan.map(({ service, serviceId, update }) =>
+        this.waitForService(app.id, serviceId, update?.imageId ?? service.imageId, update?.healthPath ?? null, true)));
+      await this.repositories.saveServiceUpdates(app.id, updates);
+      await this.repositories.markDeployed(app.id, forkExpiration(ttlHours));
+      return { appId: app.id, commit, updated: true };
+    } catch (error) {
+      try {
+        await this.removeFork(app);
+      } catch {
+        await this.repositories.fail(app.id, 'deploying', new Error(`Preview failed while ${stage}; cleanup incomplete`));
+      }
+      throw new ForkError(`Preview failed while ${stage}`, 502, { cause: error });
+    } finally {
+      this.updatingApps.delete(app.id);
+      this.repositoryOperations.delete(app.id);
+    }
+  }
+
+  private async buildSavedService(appId: string, recipe: ServiceUpdateRecipe): Promise<ServiceUpdateRecipe> {
+    const build = await this.repositories.prepareSavedBuild(appId, recipe.recipe);
+    try {
+      const result = await this.docker.buildImage(build);
+      await this.repositories.recordBuild(appId, build, result.imageId);
+      return { ...recipe, image: result.image, imageId: result.imageId, commit: build.commit };
+    } finally {
+      await build.cleanup?.();
+    }
+  }
+
+  async updateGitApp(appIdOrName: string, onProgress?: (progress: DeploymentProgress) => void, preview?: { recipe: ForkRecipe; branch: string }) {
     return this.withRepositoryOperation(appIdOrName, async (app) => {
+      if (this.forkExpired(app)) throw new ForkError('Preview expired. Deploy the branch again from its fork recipe.');
+      if (preview && (app.id !== appIdOrName || app.fork?.recipeId !== preview.recipe.id || app.fork.sourceAppId !== preview.recipe.sourceAppId
+        || app.source?.url !== preview.recipe.repository || app.source.branch !== preview.branch)) throw new ForkError('Preview no longer matches the requested branch');
       if (await this.repositories.getUpdateRun(app.id)) throw new Error('An interrupted update needs recovery before another update can start');
       const previousUpdates = await this.repositories.getServiceUpdates(app.id);
       if (!previousUpdates.length) throw new Error('This App has no verified update recipes. Prepare and verify its per-Service deployment recipes once before using automatic updates. No Services were changed.');
       const runtime = await this.getApp(app.id, false);
+      if (preview) checkForkServices(preview.recipe, runtime.services, previousUpdates);
       const repositoryPrefix = `halfcloud/app-${app.id.slice(4).replaceAll('-', '')}:`;
       if (runtime.services.some((service) => service.image.startsWith(repositoryPrefix) && !previousUpdates.some((recipe) => recipe.serviceId === service.serviceId))) {
         const missing = runtime.services.filter((service) => service.image.startsWith(repositoryPrefix) && !previousUpdates.some((recipe) => recipe.serviceId === service.serviceId));
@@ -270,6 +481,7 @@ export class ApplicationService {
         const refreshed = await this.repositories.refresh(app.id);
         const commit = refreshed.source!.resolvedCommit!;
         if (app.source?.currentCommit === commit && previousUpdates.every((recipe) => recipe.commit === commit)) {
+          if (app.fork) await this.apps.update(app.id, { fork: { ...app.fork, expiresAt: forkExpiration(app.fork.ttlHours) } });
           return { appId: app.id, commit, updated: false, message: 'Already up to date' };
         }
         const updates: ServiceUpdateRecipe[] = [];
@@ -280,14 +492,7 @@ export class ApplicationService {
           const label = `Building update for ${service.name}`;
           onProgress?.({ phase: 'activity', label });
           await this.repositories.setStage(app.id, 'building', label);
-          const build = await this.repositories.prepareSavedBuild(app.id, recipe.recipe);
-          try {
-            const result = await this.docker.buildImage(build);
-            await this.repositories.recordBuild(app.id, build, result.imageId);
-            updates.push({ ...recipe, image: result.image, imageId: result.imageId, commit });
-          } finally {
-            await build.cleanup?.();
-          }
+          updates.push(await this.buildSavedService(app.id, recipe));
         }
         const stagedContainers = updates.filter((update) => update.deploymentStrategy === 'blue-green').map((update) => ({
           serviceId: update.serviceId, previousContainerId: runtime.services.find((service) => service.serviceId === update.serviceId)!.id,
@@ -413,6 +618,7 @@ export class ApplicationService {
     await this.repositories.saveServiceUpdates(appId, run.updates);
     const app = await this.apps.get(appId);
     await this.apps.update(appId, {
+      ...(app.fork ? { fork: { ...app.fork, expiresAt: forkExpiration(app.fork.ttlHours) } } : {}),
       source: { ...app.source!, currentCommit: run.commit },
       deployment: { ...app.deployment, image: undefined, status: 'running', stage: 'running', message: 'Update complete', errorCode: undefined, updatedAt: new Date().toISOString() },
     });
@@ -691,10 +897,10 @@ export class ApplicationService {
     }
   }
 
-  private async withRepositoryOperation<T>(appIdOrName: string, operation: (app: AppRecord) => Promise<T>): Promise<T> {
+  private async withRepositoryOperation<T>(appIdOrName: string, operation: (app: AppRecord) => Promise<T>, options?: { allowPendingRecovery: boolean }): Promise<T> {
     const app = await this.apps.get(appIdOrName);
     if (app.source?.type !== 'git') throw new Error('This App is not backed by a Git repository');
-    this.assertAppNotUpdating(app.id);
+    if (!options?.allowPendingRecovery) this.assertAppNotUpdating(app.id);
     if (this.repositoryOperations.has(app.id)) throw new AppBusyError('Another repository operation is in progress for this App; wait for it to finish');
     this.repositoryOperations.add(app.id);
     try {
@@ -821,8 +1027,12 @@ export class ApplicationService {
   async deleteApp(idOrName: string, deleteData = false) {
     const app = await this.getApp(idOrName, false);
     this.assertAppNotUpdating(app.id);
+    if (app.fork && deleteData) {
+      await this.withRepositoryOperation(app.id, (record) => this.removeFork(record));
+      return { appId: app.id, appName: app.name, deleted: true, persistentDataDeleted: true };
+    }
     await this.webhookService?.remove(app.id);
-    const deployKeyRemovalUrl = app.source?.authentication === 'ssh-deploy-key' ? app.source.settingsUrl : undefined;
+    const deployKeyRemovalUrl = !app.fork && app.source?.authentication === 'ssh-deploy-key' ? app.source.settingsUrl : undefined;
     for (const service of app.services) await this.docker.deleteContainer(service.id);
     await this.docker.deleteAppNetwork(app.id);
     if (deleteData) {
@@ -832,6 +1042,7 @@ export class ApplicationService {
     }
     await this.repositories.delete(app.id);
     await this.apps.deleteApp(app.id);
+    this.recipeStore?.deleteSource(app.id);
     await this.syncRoutes();
     return { appId: app.id, appName: app.name, deleted: true, persistentDataDeleted: deleteData, ...(deployKeyRemovalUrl ? { deployKeyRemovalUrl } : {}) };
   }

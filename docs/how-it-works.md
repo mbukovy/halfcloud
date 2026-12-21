@@ -116,6 +116,8 @@ The exact rootless Docker data path is controlled by Docker and can vary if its 
 
 ## Updates
 
+VPS OS maintenance is handled separately by a root-owned Unix-socket helper and daily systemd worker. The control plane can inspect maintenance and change an opt-in boolean policy; it cannot submit host commands. The daily worker refreshes indexes and, when enabled, applies Ubuntu security-only patches without automatic reboots. See [VPS security maintenance](vps-maintenance.md).
+
 The updater downloads and builds a new release in a staging directory while the current control plane remains online. It then stops only `halfcloud.service`, swaps the release directory, starts the new version, and checks `/api/health`.
 
 Docker, Caddy, and App Services continue running during the swap. If the new control plane does not become healthy, the updater restores and starts the previous release automatically. See [Install, uninstall, and update](install-uninstall-update.md) for the complete procedure.

@@ -8,6 +8,13 @@ const appSchema = z.object({
   name: z.string().trim().min(1).max(128),
   createdAt: z.string(),
   updatedAt: z.string(),
+  fork: z.object({
+    sourceAppId: z.string().startsWith('app_'),
+    recipeId: z.uuid(),
+    expiresAt: z.iso.datetime().optional(),
+    ttlHours: z.number().int().min(1).max(720).optional(),
+    serviceIds: z.array(z.string().regex(/^service_[a-f0-9-]{36}$/)).optional(),
+  }).optional(),
   source: z.object({
     type: z.literal('git'),
     url: z.string().url(),
@@ -51,7 +58,7 @@ export class AppStore {
     return (await this.read()).apps;
   }
 
-  async create(name: string, metadata: Pick<AppRecord, 'source' | 'deployment'> = {}) {
+  async create(name: string, metadata: Pick<AppRecord, 'source' | 'deployment' | 'fork'> = {}) {
     return this.mutate(async (document) => {
       const normalized = this.name(name);
       if (document.apps.some((app) => app.name.toLowerCase() === normalized.toLowerCase())) {
@@ -86,7 +93,7 @@ export class AppStore {
     });
   }
 
-  async update(idOrName: string, changes: Pick<AppRecord, 'source' | 'deployment'>) {
+  async update(idOrName: string, changes: Pick<AppRecord, 'source' | 'deployment' | 'fork'>) {
     return this.mutate(async (document) => {
       const app = this.find(document.apps, idOrName);
       const updated = appSchema.parse({ ...app, ...changes, updatedAt: new Date().toISOString() });

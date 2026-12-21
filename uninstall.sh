@@ -58,6 +58,13 @@ if [[ "${response}" != "${CONFIRMATION}" ]]; then
 fi
 
 info "Stopping HalfCloud services..."
+systemctl disable --now halfcloud-maintenance-job.timer halfcloud-maintenance.socket >/dev/null 2>&1 || true
+info "Waiting for any active OS maintenance to finish..."
+while [[ "$(systemctl show halfcloud-maintenance-job.service -p ActiveState --value 2>/dev/null)" =~ ^(active|activating|deactivating)$ ]]; do sleep 2; done
+systemctl stop halfcloud-maintenance.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/halfcloud-maintenance{.socket,.service,-job.service,-job.timer}
+rm -f /run/halfcloud-maintenance.sock
+rm -rf /usr/local/lib/halfcloud-maintenance /var/lib/halfcloud-maintenance
 systemctl disable --now halfcloud.service >/dev/null 2>&1 || true
 rm -f /etc/systemd/system/halfcloud.service
 rm -f /etc/systemd/system/multi-user.target.wants/halfcloud.service
@@ -181,7 +188,7 @@ done
 for path in "${repository_files[@]}" /etc/caddy /var/lib/caddy /var/lib/docker /var/lib/containerd /etc/docker /etc/containerd; do
   [[ ! -e "${path}" ]] || { warning "${path} is still present."; cleanup_failed=true; }
 done
-for service in halfcloud.service caddy.service docker.service docker.socket containerd.service; do
+for service in halfcloud.service halfcloud-maintenance.service halfcloud-maintenance.socket halfcloud-maintenance-job.service halfcloud-maintenance-job.timer caddy.service docker.service docker.socket containerd.service; do
   systemctl is-active --quiet "${service}" || continue
   warning "${service} is still active."
   cleanup_failed=true

@@ -19,7 +19,7 @@ A successful sign-in creates a secure, HTTP-only, same-site session cookie valid
 
 ## Connect Azure OpenAI
 
-HalfCloud currently requires an Azure-hosted model with tool-calling support. In **AI settings**, provide:
+For an Azure-hosted model with tool-calling support, open **Settings → AI Settings** and provide:
 
 - **Endpoint:** the HTTPS endpoint for your Azure OpenAI resource or Azure AI Foundry deployment;
 - **API key:** the corresponding API key;

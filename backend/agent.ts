@@ -3,10 +3,11 @@ import { z } from 'zod';
 import type { AiSettings } from './config.js';
 import type { ApplicationService } from './applications.js';
 import { getServerStats } from './metrics.js';
+import { maintenance } from './maintenance.js';
 import { createLanguageModel, redactProviderError } from './llm/index.js';
 import type { DeploymentProgress } from './docker.js';
 import { sanitizeGitHubWebhookMessages } from './github-webhook-context.js';
-import { deploymentCommandSchema } from './repositories.js';
+import { branchSchema, deploymentCommandSchema } from './repositories.js';
 export { legacyAzureProviderOptions as azureProviderOptions } from './llm/index.js';
 
 type TokenUsage = {
@@ -225,6 +226,7 @@ Rules:
 - Repository refresh automatically archives conflicting deployment files whose contents prove they were written by HalfCloud, including tracked .dockerignore files. If updateGitApp or refreshGitRepository is blocked by remaining local checkout changes, use resetGitRepository to discard them, then retry the original operation once after approval. Explain that this removes local edits and untracked/ignored checkout files, while running Services, persistent storage, deploy keys and saved update recipes are preserved. Call the approval-requiring tool in the same response. Never use reset to retry a failed build unchanged or an interrupted migration; recover an interrupted update first.
 - If a Git operation reports a lock-file conflict or the user asks to clear a known leftover lock, use clearStaleGitLocks for the affected App. Ask for approval only after explaining that any Git commands started manually in that checkout must finish first. Do not reset the checkout to fix a lock. Report skipped locks and their reasons. Retry the operation the user requested once only if a lock was removed and none were blocked; never retry an interrupted update or migration through this path.
 - Never ask for or attempt to read an SSH private key. HalfCloud generates and uses it outside AI context. Only the public deploy key may be shown. For GitHub, use the exact instruction: Keep Allow write access **disabled**.
+- For a branch preview or fork of an existing App, use listForkRecipes and deployBranchPreview with the requested branch and matching saved recipe. Ask which recipe if ambiguous. If a recipe is missing, direct the user to Fork branch on a verified Git App to select Services, preview variables and an optional first-deploy seed. Settings → API access provides recipe-scoped tokens and a GitHub Actions workflow for same-repository PRs. Never ask for tokens in chat. A preview has separate storage, network and URLs; deploying the same branch updates it without reseeding.
 - When asked to deploy automatically on GitHub pushes, call requestGitHubWebhookSetup for the existing App after completing any requested migration or blue/green recipe configuration. It requires verified per-Service update recipes. The trusted widget supplies the payload URL and signing secret, guides GitHub setup, checks a signed delivery, and lets the user explicitly enable automatic updates. Tell the user to complete the widget, then stop; do not ask them to paste a secret or token in chat, and do not claim integration is active before enabled is true. Only the configured branch triggers updates. Pushes use the same deterministic updater with saved deployment strategies, migrations and recovery, not an AI conversation. No GitHub API token is needed, and the SSH deploy key remains separate. Use getGitHubWebhookSetup to restore the widget, inspect status, disable automatic updates, or rotate its secret through the trusted controls. Never enable, disable, or rotate by inventing a tool argument; those actions belong to the widget. Do not automatically rerun failed webhook updates or repair recipes.
 - After the first successful verifyGitDeployment, the interface asks whether to set up automatic deployments with Yes/No buttons. Do not set up automatic deployments unless the user explicitly requested it or chooses Yes. Do not repeat the question in chat; report deployment success and let the interface collect the choice. If the user chooses No, leave automatic deployments off and move on.
 - If an App is waiting for a deploy key after a restart or a new conversation, use getRepositoryDeployKey to restore its existing setup. Never create a replacement App or key merely because conversation history is unavailable.
@@ -266,7 +268,7 @@ Rules:
 - When the user asks to free disk space without naming a technical resource, inspect host status, unused volumes, and unused software images before recommending cleanup. Explain that unused software can be downloaded again, while unused storage may contain irreplaceable App data. Present both categories separately and never treat a general cleanup request as permission to delete retained storage.
 - Never stop or delete a different container to resolve a port conflict. Offer the available port reported by the tool and ask the user before changing their requested port.
 - App deletion is destructive. Persistent data is kept unless deleteData is explicitly true. Never set deleteData to true without an explicit user request to delete all data; the interface requires approval.
-- Deleting a Git-backed App always removes its local checkout and SSH credential. If deleteApp returns deployKeyRemovalUrl, tell the user that the deploy key may still exist on GitHub and provide that URL so they can remove it there.
+- Deleting a Git-backed App removes its local checkout and any credentials it owns. Private previews use the source App's deploy key. If deleteApp returns deployKeyRemovalUrl, tell the user that the deploy key may still exist on GitHub and provide that URL so they can remove it there.
 - Start, stop, restart, create, logs, stats, and listing do not need confirmation when the user's intent is clear.
 - A service may have multiple public domains. HalfCloud-generated domains should normally remain attached as permanent fallback and debug addresses.
 - When the user adds the first custom domain, prefer making it primary while preserving the HalfCloud-generated domain. Do not remove or replace any existing domain unless explicitly requested or required to resolve a conflict.
@@ -289,7 +291,9 @@ Rules:
 - If post-creation checks reveal a problem, diagnose and fix it when the correction is safe and consistent with the requested deployment. Prefer fixes that preserve the intended architecture, persistence, security, and private service exposure; do not call a deployment successful if the fix risks data loss after recreation or unnecessarily exposes a service.
 - Explain unresolved failures plainly in terms of their user-visible effect and next action. Never expose API keys or claim success unless the tool result confirms it.
 - After a successful Git deployment, briefly describe the main application, supporting Services, persistent storage, which Services remain private, which web Service is public, and the final HTTPS URL. Do not expose container IDs, internal passwords, raw environment values, network IDs, Docker commands, or repository storage paths.
-- Keep responses concise and operational. After creating a public App, state its name and public HTTPS URL. For a private Service, state its Service name and internal port instead.`;
+- Keep responses concise and operational. After creating a public App, state its name and public HTTPS URL. For a private Service, state its Service name and internal port instead.
+- For VPS OS maintenance, use getServerMaintenance to inspect pending updates, freshness, errors, history and reboot-required status. Security patching is not a guarantee of complete server security. Never report the server as up to date when the check is missing, failed or older than 48 hours.
+- Use configureServerSecurityUpdates only when the user requests enabling or disabling HalfCloud's daily Ubuntu security patching. Explain that patches may restart host services and interrupt apps, that reboots remain manual, and that existing Ubuntu/provider update policies operate independently. The interface collects approval for this recurring policy. Disabling does not cancel a patch already in progress. OS release upgrades, firewall and SSH changes are not supported by these tools.`;
 
 export async function createChatStream(
   settings: AiSettings,
@@ -326,6 +330,16 @@ export async function createChatStream(
   });
 
   const tools = {
+    getServerMaintenance: tool({
+      description: 'Read VPS pending OS/security updates, last successful check, automatic patch policy, reboot-needed status and maintenance history. An unavailable or stale check is not proof of security.',
+      inputSchema: z.object({}),
+      execute: () => maintenance.getStatus(),
+    }),
+    configureServerSecurityUpdates: tool({
+      description: 'Enable or disable recurring daily Ubuntu security-only patches managed by HalfCloud. Requires approval. Patches may restart host services and interrupt apps. Never reboots. Existing native update policies are independent; disabling does not cancel a running patch.',
+      inputSchema: z.object({ enabled: z.boolean() }).strict(),
+      execute: ({ enabled }) => maintenance.setPolicy(enabled),
+    }),
     searchContainerImages: tool({
       description: 'Search Docker Hub for container image candidates. Use this when the appropriate image is not confidently known; results are candidates and must be evaluated before deployment.',
       inputSchema: z.object({
@@ -364,6 +378,16 @@ export async function createChatStream(
       description: 'Rebuild the compact prioritized context and limited tree for a Git-backed App repository.',
       inputSchema: z.object({ appId }),
       execute: ({ appId }) => docker.inspectRepository(appId),
+    }),
+    listForkRecipes: tool({
+      description: 'List saved branch preview recipes with source App IDs and selected Services. Returns only summaries.',
+      inputSchema: z.object({}),
+      execute: async () => docker.forkRecipes.list(),
+    }),
+    deployBranchPreview: tool({
+      description: 'Deploy a specific Git branch to an isolated fork using an existing recipe. Repeated deployments update the same preview.',
+      inputSchema: z.object({ recipeId: z.uuid(), branch: branchSchema }).strict(),
+      execute: ({ recipeId, branch }) => withProgress(() => docker.deployFork(docker.forkRecipes.get(recipeId), branch)),
     }),
     updateGitApp: tool({
       description: 'Update an existing Git App completely using its saved per-Service updating Dockerfiles. Fetches latest branch, builds all images, swaps Services, verifies health, and rolls back failed updates without AI intervention. Preserves configuration, routes and data. No repository inspection or build arguments needed. Fails safely if recipes have not been prepared.',
@@ -686,7 +710,7 @@ export async function createChatStream(
     getHostStatus: tool({
       description: 'Get current host CPU, memory, disk, and uptime.',
       inputSchema: z.object({}),
-      execute: async () => ({ ...(await getServerStats()), docker: await docker.getRuntimeInfo() }),
+      execute: async () => ({ ...(await getServerStats()), docker: await docker.getRuntimeInfo(), maintenance: await maintenance.getStatus() }),
     }),
   };
 
@@ -695,7 +719,7 @@ export async function createChatStream(
     model: createLanguageModel(settings),
     instructions: SYSTEM_PROMPT,
     tools,
-    toolApproval: { resetGitRepository: 'user-approval', clearStaleGitLocks: 'user-approval', deleteApp: 'user-approval', removeService: 'user-approval', addServiceStorage: 'user-approval', runServiceInitializationCommand: 'user-approval', configureServiceUpdateCommand: 'user-approval', deleteManagedVolume: 'user-approval', deleteUnusedVolume: 'user-approval', pruneUnusedImages: 'user-approval', repairStorageOwnership: 'user-approval', removeRouteProtection: 'user-approval' },
+    toolApproval: { configureServerSecurityUpdates: 'user-approval', resetGitRepository: 'user-approval', clearStaleGitLocks: 'user-approval', deleteApp: 'user-approval', removeService: 'user-approval', addServiceStorage: 'user-approval', runServiceInitializationCommand: 'user-approval', configureServiceUpdateCommand: 'user-approval', deleteManagedVolume: 'user-approval', deleteUnusedVolume: 'user-approval', pruneUnusedImages: 'user-approval', repairStorageOwnership: 'user-approval', removeRouteProtection: 'user-approval' },
   });
   const onError = (error: unknown) => {
     const details = redactProviderError(error, settings.apiKey);

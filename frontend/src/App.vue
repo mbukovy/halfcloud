@@ -4,6 +4,8 @@ import { usePersistentChat, savedConversationId, type TokenUsage, type Conversat
 import MarkdownIt from 'markdown-it';
 import { api, safeGitHubWebhookSetup, type GitHubWebhookSetup as GitHubWebhookSetupInfo, type AppInfo, type ContainerInfo, type EnvironmentVariable, type LlmProvider, type LlmSettingsResponse, type ModelInfo, type ProviderMetadata, type PublicSettings, type ServerStats, type ServiceDomain } from './api';
 import GitHubWebhookSetup from './components/GitHubWebhookSetup.vue';
+import ForkRecipes from './components/ForkRecipes.vue';
+import ServerMaintenance from './components/ServerMaintenance.vue';
 import { useTheme } from './theme';
 
 const { theme, toggleTheme } = useTheme();
@@ -28,6 +30,8 @@ const serverNameSaving = ref(false);
 const providers = ref<ProviderMetadata[]>([]);
 const settingsForm = reactive({ provider: '' as LlmProvider | '', endpoint: '', apiKey: '', model: '', customModel: '' });
 const settingsOpen = ref(false);
+const settingsTab = ref<'ai' | 'api'>('ai');
+const forkSource = ref('');
 const settingsStage = ref<'summary' | 'picker' | 'configure'>('picker');
 const savingSettings = ref(false);
 const testingSettings = ref(false);
@@ -324,6 +328,7 @@ function toolLabel(part: Record<string, unknown>) {
   }
   const labels: Record<string, string> = {
     searchContainerImages: 'Finding the right software',
+    getServerMaintenance: 'Checking VPS security updates', configureServerSecurityUpdates: 'Configuring automatic security patches',
     updateGitApp: 'Updating App', refreshGitRepository: 'Fetching latest Git changes', resetGitRepository: 'Resetting local repository changes', clearStaleGitLocks: 'Checking for stale Git locks', deployRepositoryImage: 'Updating Service', copyEnvironmentVariables: 'Copying application environment',
     listApps: 'Inspecting Apps', createApp: 'Creating App', createGitApp: 'Cloning repository', inspectRepository: 'Inspecting repository', listRepositoryDirectory: 'Browsing repository', readRepositoryFile: 'Reading project file', writeRepositoryDeploymentFile: 'Preparing Docker configuration', buildRepositoryImage: 'Building application', addService: 'Adding Service', renameApp: 'Renaming App',
     startApp: 'Starting App', stopApp: 'Stopping App', restartApp: 'Restarting App', recreateApp: 'Recreating App', startService: 'Starting Service', stopService: 'Stopping Service', restartService: 'Restarting Service', recreateService: 'Recreating Service', removeService: 'Removing Service', deleteApp: 'Deleting App',
@@ -341,6 +346,7 @@ function toolLabel(part: Record<string, unknown>) {
     inspectRouteAccess: 'Inspecting route access', requestBasicAuthSetup: 'Protecting route',
     requestBasicAuthPasswordChange: 'Changing route credentials', removeRouteProtection: 'Making route public',
     requestGitHubWebhookSetup: 'Setting up GitHub automatic updates', getGitHubWebhookSetup: 'Checking GitHub automatic updates',
+    listForkRecipes: 'Checking preview recipes', deployBranchPreview: 'Deploying branch preview',
     getContainerLogs: 'Reading logs', getContainerStats: 'Reading container metrics', getServerStats: 'Reading server metrics',
   };
   return labels[name] ?? name;
@@ -511,6 +517,7 @@ function toolDetails(part: Record<string, unknown>) {
   const output = recordValue(part.output);
 
   if (name === 'listApps') details.push({ text: 'Reading Apps, Services, status, CPU and memory' });
+  if (name === 'deployBranchPreview' && typeof input?.branch === 'string') details.push({ text: `Branch: ${input.branch}` });
   if (name === 'getHostStatus') details.push({ text: 'Reading host CPU, memory, disk and uptime' });
   if (name === 'createGitApp') {
     if (typeof input?.name === 'string') details.push({ text: `Name: ${input.name}` });
@@ -915,7 +922,7 @@ async function loadDashboard() {
     server.value = newServer;
     Object.assign(settingsForm, { provider: newSettings.provider ?? '', endpoint: newSettings.endpoint ?? '', apiKey: '', model: newSettings.model ?? '', customModel: '' });
     settingsStage.value = newSettings.configured ? 'summary' : 'picker';
-    if (!newSettings.configured) settingsOpen.value = true;
+    if (!newSettings.configured) openSettings();
     if (refreshTimer) window.clearInterval(refreshTimer);
     refreshTimer = window.setInterval(refreshDashboard, 7000);
     await restoreRecentConversation();
@@ -937,7 +944,9 @@ async function refreshDashboard() {
   }
 }
 
-function openSettings() {
+function openSettings(sourceAppId = '') {
+  forkSource.value = sourceAppId;
+  settingsTab.value = sourceAppId ? 'api' : 'ai';
   settingsStage.value = settings.value?.configured ? 'summary' : 'picker';
   settingsOpen.value = true;
 }
@@ -1319,7 +1328,7 @@ onBeforeUnmount(() => {
           <img :src="activeProvider.icon" alt="">
           <span>{{ settings.model }}</span>
         </div>
-        <button class="text-button" @click="openSettings">AI settings</button>
+        <button class="text-button" @click="openSettings()">Settings</button>
         <button class="text-button" @click="logout">Sign out</button>
       </div>
     </header>
@@ -1335,6 +1344,7 @@ onBeforeUnmount(() => {
       <div><span>MEMORY</span><strong>{{ formatBytes(server.memoryUsed) }} / {{ formatBytes(server.memoryTotal) }}</strong><i><b :style="{ width: `${server.memoryTotal ? server.memoryUsed / server.memoryTotal * 100 : 0}%` }"></b></i></div>
       <div><span>DISK</span><strong>{{ formatBytes(server.diskUsed) }} / {{ formatBytes(server.diskTotal) }}</strong><i><b :style="{ width: `${server.diskTotal ? server.diskUsed / server.diskTotal * 100 : 0}%` }"></b></i></div>
       <div class="uptime"><span>UPTIME</span><strong>{{ formatUptime(server.uptimeSeconds) }}</strong></div>
+      <ServerMaintenance />
     </section>
 
     <p v-if="dashboardError" class="global-error">{{ dashboardError }}</p>
@@ -1653,7 +1663,7 @@ onBeforeUnmount(() => {
                   <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Z"></path><path d="m13.5 6.5 4 4"></path></svg>
                 </button>
               </div>
-              <p>{{ app.services.length }} service{{ app.services.length === 1 ? '' : 's' }}<template v-if="app.source"> · {{ app.source.branch || 'resolving branch' }}<template v-if="app.source.currentCommit"> @ {{ app.source.currentCommit.slice(0, 8) }}</template></template></p>
+              <p><template v-if="app.fork">Preview · </template>{{ app.services.length }} service{{ app.services.length === 1 ? '' : 's' }}<template v-if="app.source"> · {{ app.source.branch || 'resolving branch' }}<template v-if="app.source.currentCommit"> @ {{ app.source.currentCommit.slice(0, 8) }}</template></template></p>
             </div>
             <span class="state-label">{{ app.status.replace('_', ' ') }}</span>
             </div>
@@ -1668,6 +1678,10 @@ onBeforeUnmount(() => {
                 · <time :datetime="app.deployment.updatedAt">{{ deploymentDate(app.deployment.updatedAt) }}</time>
               </template>
               · {{ app.source.url }}
+            </p>
+            <p v-if="app.fork?.expiresAt" class="single-service-image">
+              {{ Date.parse(app.fork.expiresAt) <= Date.now() ? 'Expired' : 'Expires' }}
+              <time :datetime="app.fork.expiresAt">{{ deploymentDate(app.fork.expiresAt) }}</time>
             </p>
             <div class="app-services" :class="{ single: app.services.length === 1 }">
             <section v-for="service in app.services" :key="service.serviceId" class="service-card">
@@ -1696,7 +1710,8 @@ onBeforeUnmount(() => {
               </div>
             </section>
             </div>
-             <div class="container-actions app-actions">
+              <div class="container-actions app-actions">
+             <button v-if="app.source?.currentCommit && !app.fork" class="logs-button" @click="openSettings(app.id)">Fork branch</button>
              <button v-if="app.services.length" class="logs-button" :disabled="actionId === app.id" @click="showAppLogs(app)">Logs</button>
              <details class="actions-menu">
                <summary>App actions <svg aria-hidden="true" viewBox="0 0 12 12"><path d="m3 4.5 3 3 3-3"></path></svg></summary>
@@ -1714,12 +1729,17 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <div v-if="settingsOpen" class="modal-backdrop" @click.self="settings?.configured && (settingsOpen = false)">
-      <section class="modal settings-modal">
-        <button v-if="settings?.configured" class="modal-close" @click="settingsOpen = false">×</button>
-        <template v-if="settingsStage === 'summary' && settings?.configured">
-          <p class="eyebrow">SETTINGS / AI PROVIDER</p>
-          <h2>AI Provider</h2>
+    <div v-if="settingsOpen" class="modal-backdrop" @click.self="settingsOpen = false" @keydown.esc="settingsOpen = false">
+      <section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <button class="modal-close" aria-label="Close settings" @click="settingsOpen = false">×</button>
+        <h2 id="settings-title">Settings</h2>
+        <div class="settings-tabs">
+          <button :aria-pressed="settingsTab === 'ai'" @click="settingsTab = 'ai'">AI Settings</button>
+          <button :aria-pressed="settingsTab === 'api'" @click="settingsTab = 'api'">API access</button>
+        </div>
+        <ForkRecipes v-if="settingsTab === 'api'" :apps="apps" :initial-source="forkSource" @deployed="refreshDashboard" />
+        <template v-else-if="settingsStage === 'summary' && settings?.configured">
+          <h3>AI provider</h3>
           <div class="provider-summary">
             <img v-if="activeProvider" :src="activeProvider.icon" alt="" @error="($event.target as HTMLImageElement).hidden = true">
             <div><span>Provider</span><strong>{{ activeProvider?.label }}</strong></div>
@@ -1740,8 +1760,7 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="settingsStage === 'picker'">
-          <p class="eyebrow">AI SETUP</p>
-          <h2>Choose your AI provider</h2>
+          <h3>Choose your AI provider</h3>
           <p>Your provider powers the HalfCloud operator. You can change it later without reinstalling.</p>
           <div class="provider-grid">
             <div v-for="provider in providers" :key="provider.id" class="provider-card">
@@ -1759,8 +1778,7 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <button class="settings-back" type="button" @click="settingsStage = 'picker'">← All providers</button>
-          <p class="eyebrow">AI PROVIDER</p>
-          <h2>{{ selectedProvider?.label }}</h2>
+          <h3>{{ selectedProvider?.label }}</h3>
           <p>The API key stays on this VPS. It is never returned to the browser or exposed to the agent.</p>
           <form @submit.prevent="saveSettings">
             <template v-if="selectedProvider?.requiresEndpoint">

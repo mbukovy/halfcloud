@@ -1,0 +1,24 @@
+name: HalfCloud preview
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+permissions: {}
+concurrency:
+  group: halfcloud-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy branch
+        env:
+          BRANCH: ${{ github.head_ref }}
+          URL: ${{ vars.HALFCLOUD_URL }}
+          TOKEN: ${{ secrets.HALFCLOUD_TOKEN }}
+        run: |
+          jq -n --arg branch "$BRANCH" '{branch: $branch}' |
+            curl --fail-with-body --silent --show-error \
+              -H "Authorization: Bearer $TOKEN" \
+              -H 'Content-Type: application/json' \
+              --data-binary @- "${URL%/}/api/deploy"

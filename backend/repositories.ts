@@ -255,10 +255,14 @@ export function normalizeRepositoryUrl(value: string): RepositoryLocation {
   };
 }
 
+export const branchSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/, 'Invalid Git branch name')
+  .refine((branch) => branch !== 'HEAD' && !branch.includes('..') && !branch.endsWith('.')
+    && branch.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock')), 'Invalid Git branch name');
+
 function validateBranch(value: string | undefined) {
   if (value === undefined) return undefined;
   const branch = value.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch) || branch.includes('..') || branch.includes('//') || branch.includes('@{') || branch.endsWith('/') || branch.endsWith('.') || branch.endsWith('.lock')) {
+  if (!branchSchema.safeParse(branch).success) {
     throw new Error('Invalid Git branch name');
   }
   return branch;
@@ -457,12 +461,12 @@ export class RepositoryService {
         ...(branch ? ['--branch', branch, '--single-branch'] : []),
         url, 'repository',
       ];
-      await runGit(cloneArgs, appRoot, 120_000, checkout);
+      await this.git(cloneArgs, appRoot, 120_000, checkout);
       const checkoutUsage = await directoryUsage(checkout);
       if (checkoutUsage.bytes > maxBuildBytes || checkoutUsage.files > maxBuildFiles) throw new GitRepositoryError('clone_failed', 'Repository checkout exceeds HalfCloud safety limits');
       const [{ stdout: branchOutput }, { stdout: commitOutput }] = await Promise.all([
-        runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], checkout),
-        runGit(['rev-parse', 'HEAD'], checkout),
+        this.git(['symbolic-ref', '--quiet', '--short', 'HEAD'], checkout),
+        this.git(['rev-parse', 'HEAD'], checkout),
       ]);
       const resolvedBranch = branchOutput.trim();
       const resolvedCommit = commitOutput.trim().toLowerCase();
@@ -526,7 +530,7 @@ export class RepositoryService {
   async getPrivateAccessSetup(appIdOrName: string) {
     const app = await this.gitApp(appIdOrName);
     if (app.source?.authentication !== 'ssh-deploy-key') throw new Error('This App does not use an SSH deploy key');
-    const root = await this.appRoot(app.id);
+    const root = await this.appRoot(app.fork?.sourceAppId ?? app.id);
     const publicKey = (await readFile(path.join(root, 'id_ed25519.pub'), 'utf8')).trim();
     const metadata = await this.readMetadata(app.id);
     return this.publicSetup(app.id, publicKey, normalizeRepositoryUrl(metadata.originalUrl), metadata.accessVerified ? 'verified' : 'pending');
@@ -544,6 +548,16 @@ export class RepositoryService {
       if (error instanceof GitRepositoryError && error.code === 'host_verification_failed') throw error;
       throw new GitRepositoryError('authentication_required', `HalfCloud still cannot access ${metadata.owner}/${metadata.repository} using this deploy key`);
     }
+  }
+
+  async cloneFork(appId: string) {
+    const app = await this.gitApp(appId);
+    if (!app.fork || !app.source?.branch) throw new Error('Expected a branch preview');
+    if (!app.source.authentication) return this.clone(appId, app.source.url, app.source.branch);
+    const metadata = await this.privateMetadata(app.fork.sourceAppId);
+    if (metadata.originalUrl !== app.source.url || !metadata.accessVerified) throw new Error('Verify the source repository access first');
+    await this.writeMetadata(appId, { ...metadata, branch: app.source.branch });
+    return this.clonePrivate(appId, app.source.branch);
   }
 
   async clonePrivate(appIdOrName: string, requestedBranch?: string) {
@@ -1068,10 +1082,11 @@ export class RepositoryService {
     });
   }
 
-  async markDeployed(appIdOrName: string) {
+  async markDeployed(appIdOrName: string, expiresAt?: string) {
     const app = await this.gitApp(appIdOrName);
     if (!app.source?.resolvedCommit) throw new Error('Repository does not have a resolved commit');
     return this.apps.update(app.id, {
+      ...(app.fork && expiresAt ? { fork: { ...app.fork, expiresAt } } : {}),
       source: { ...app.source, currentCommit: app.source.resolvedCommit },
       deployment: { ...app.deployment, status: 'running', stage: 'running', message: 'Deployment complete', updatedAt: new Date().toISOString() },
     });
@@ -1209,12 +1224,15 @@ export class RepositoryService {
   private async runPrivateGit(appId: string, args: string[], cwd?: string, limitedCheckout?: string) {
     const root = await this.appRoot(appId);
     const metadata = await this.privateMetadata(appId);
+    const { fork } = await this.gitApp(appId);
+    const keyRoot = fork ? await this.appRoot(fork.sourceAppId) : root;
+    if (fork && (await this.privateMetadata(fork.sourceAppId)).gitUrl !== metadata.gitUrl) throw new Error('Preview repository does not match the source');
     const addresses = await this.resolveHost('github.com').catch(() => { throw new GitRepositoryError('dns_failure', 'Could not resolve GitHub'); });
     if (!addresses.length || addresses.some(({ address }) => !publicAddress(address))) throw new GitRepositoryError('not_public', 'GitHub must resolve only to public network addresses');
     const config = path.join(root, 'ssh_config');
     await writeFile(config, [
       'Host github.com', `  HostName ${addresses[0]!.address}`, '  HostKeyAlias github.com', '  User git',
-      `  IdentityFile ${path.join(root, 'id_ed25519')}`, `  UserKnownHostsFile ${path.join(root, 'known_hosts')}`,
+      `  IdentityFile ${path.join(keyRoot, 'id_ed25519')}`, `  UserKnownHostsFile ${path.join(keyRoot, 'known_hosts')}`,
       '  IdentitiesOnly yes', '  BatchMode yes', '  PasswordAuthentication no', '  KbdInteractiveAuthentication no',
       '  StrictHostKeyChecking yes', '  ForwardAgent no', '  ClearAllForwardings yes', '',
     ].join('\n'), { mode: 0o600 });

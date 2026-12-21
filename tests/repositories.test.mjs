@@ -61,7 +61,7 @@ async function refreshFixture(t, privateAccess = false) {
   const service = new RepositoryService(apps, repositories, async () => [{ address: '140.82.112.3' }], async (args, cwd, timeout, limitedCheckout, environment) => {
     calls.push({ args, cwd, timeout, limitedCheckout, environment });
     const actual = [...args];
-    const fetch = actual.indexOf('fetch');
+    const fetch = actual.findIndex((arg) => ['fetch', 'clone'].includes(arg));
     if (fetch !== -1) {
       // Substitute only the transport in tests; checkout and fetch still use real Git.
       actual[actual.length - 2] = remote;
@@ -76,6 +76,36 @@ async function refreshFixture(t, privateAccess = false) {
   }
   return { apps, app, service, commit, remote, root, checkout, calls, previousCommit, repositories };
 }
+
+for (const privateAccess of [false, true]) test(`fork clones and refreshes the requested ${privateAccess ? 'private' : 'public'} branch in isolation`, async (t) => {
+  const { apps, app, service, commit, remote, root, checkout, repositories, calls } = await refreshFixture(t, privateAccess);
+  const branch = 'feature/preview';
+  await exec('git', ['checkout', '-b', branch], { cwd: remote });
+  const first = await commit('First preview');
+  if (privateAccess) {
+    const file = path.join(root, 'metadata.json');
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), accessVerified: true }));
+  }
+  const source = (await apps.get(app.id)).source;
+  const preview = await apps.create('Preview', {
+    fork: { sourceAppId: app.id, recipeId: crypto.randomUUID() },
+    source: { ...source, branch, currentCommit: undefined, resolvedCommit: undefined },
+  });
+  const cloned = await service.cloneFork(preview.id);
+  assert.equal(cloned.source.resolvedCommit, first);
+  assert.equal(cloned.source.branch, branch);
+  const latest = await commit('Second preview');
+  assert.equal((await service.refresh(preview.id)).checkoutCommit, latest);
+  assert.equal(await readFile(path.join(checkout, 'README.md'), 'utf8'), 'Initial');
+  assert.deepEqual((await apps.get(app.id)).source, source);
+  const target = path.join(repositories, preview.id);
+  assert.equal(await readFile(path.join(target, 'repository/README.md'), 'utf8'), 'Second preview');
+  assert.ok(calls.find(({ args }) => args.includes('clone')).args.includes(branch));
+  if (privateAccess) {
+    assert.ok((await readFile(path.join(target, 'ssh_config'), 'utf8')).includes(`IdentityFile ${root}/id_ed25519`));
+    await assert.rejects(stat(path.join(target, 'id_ed25519')), { code: 'ENOENT' });
+  }
+});
 
 test('refreshes the tracked public branch in place while retaining deployment files and deployed commit', async (t) => {
   const { apps, app, service, commit, remote, checkout, calls, previousCommit } = await refreshFixture(t);

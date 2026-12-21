@@ -138,7 +138,7 @@ HalfCloud can repair ownership only for storage already mounted by the selected 
 
 ## Azure chat fails
 
-Check **AI settings** for:
+Check **Settings → AI Settings** for:
 
 - the correct HTTPS resource endpoint without an accidental deployment path;
 - a valid API key;

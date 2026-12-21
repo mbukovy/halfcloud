@@ -49,6 +49,8 @@ The installer:
 11. installs Caddy and configures HTTPS;
 12. tests rootless localhost port publication, API health, runtime identity, and public HTTPS.
 
+It also installs Python APT bindings and `unattended-upgrades`, a root-owned maintenance helper, and a daily update-check timer. HalfCloud-managed security patching starts disabled. See [VPS security maintenance](vps-maintenance.md).
+
 At completion it prints the control-plane URL and access code. Store the access code securely.
 
 ## If installation fails
@@ -79,6 +81,8 @@ The new release is downloaded, dependencies are installed, and assets are built 
 
 If the health check fails after the release swap, the updater restores and starts the previous release. A successful update deletes that temporary release backup.
 
+The updater also installs or refreshes the root-owned VPS maintenance helper, preserving its policy and history. OS maintenance is scheduled independently and may restart host services when automatic security patches are enabled.
+
 Updates currently track a moving branch rather than a versioned release channel. Review changes before updating a server that matters.
 
 ## Back up before lifecycle changes
@@ -101,6 +105,7 @@ Uninstallation is intentionally destructive. It permanently removes:
 - every HalfCloud App, Service container, image, named volume, bind directory, log, and credential;
 - the `halfcloudrunner` account and its entire home directory;
 - HalfCloud and Caddy services and configuration;
+- the VPS maintenance helper, timer, socket, policy, and private history, after any running maintenance job finishes;
 - host Docker and containerd state;
 - Docker, Caddy, Node.js, and related package-repository configuration installed for HalfCloud.
 

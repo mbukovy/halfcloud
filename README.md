@@ -82,6 +82,8 @@ Tell it what you want to run:
 * `Show me why this app is failing`
 * `Restart the app`
 * `Update it to the latest version`
+* `Does my VPS need security updates?`
+* `Enable automatic OS security updates`
 
 HalfCloud turns those requests into real infrastructure changes on your server.
 
@@ -138,6 +140,7 @@ Otherwise, start simple. One good VPS can run a lot more than most people think 
 - [How HalfCloud works](docs/how-it-works.md)
 - [Why HalfCloud is safer than giving AI full server access](docs/why-is-it-safe.md)
 - [Operating your applications](docs/operating-applications.md)
+- [VPS security maintenance](docs/vps-maintenance.md)
 - [Install, update, and uninstall](docs/install-uninstall-update.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [All documentation](docs/README.md)
@@ -193,6 +196,12 @@ HalfCloud runs on it and helps you deploy and manage your apps.
 Your apps still run on your server.
 HalfCloud is only the management layer. Your infrastructure and data remain yours.
 
+## Branch previews with GitHub Actions
+
+Choose **Fork branch** on a verified Git App, select the Services to include, and optionally add a database seed command. Deploy from the dashboard or use **Settings → API access** to create a recipe-scoped token. A `POST /api/deploy` with `{"branch":"feature/checkout"}` creates a preview or updates the existing one without an AI call.
+
+See [branch previews](docs/branch-previews.md) and the [GitHub Actions workflow](docs/examples/preview.yml).
+
 ## Where HalfCloud is going
 
 HalfCloud is built by [Michal Bukovy](https://www.linkedin.com/in/mbukovy/) — a developer who has spent far too much of the last 15 years dealing with DevOps.
@@ -208,8 +217,6 @@ HalfCloud is still early, but the direction is clear.
 * **Webhook-triggered actions**: Let external tools trigger HalfCloud actions through simple webhooks — deploy, restart, rollback, investigate a problem with AI, or run other operations. Sensitive actions can require human confirmation before anything changes.
 
 * **Development and production environments**: Run separate environments for the same application and move a tested version to production with a simple **Promote to production** action.
-
-* **Branch deployments**: Deploy a specific Git branch into its own environment for testing, previews, or experiments.
 
 * **Disposable test environments**: Quickly create an isolated environment, try something, and remove it when you are done.
 
