@@ -347,8 +347,8 @@ test('inheriting a fork recipe copies the source environment and scopes PostgreS
   assert.notEqual(created[2].environment.POSTGRES_PASSWORD, password);
 });
 
-test('legacy preview recipes initialize a pinned PostgreSQL image without inheriting source secrets', async (t) => {
-  const { applications, input, runtime, created } = await previewFixture(t);
+test('legacy preview recipes wait for their own PostgreSQL TCP listener before running a seed', async (t) => {
+  const { applications, input, runtime, created, app } = await previewFixture(t);
   const [web, , db] = runtime.services;
   t.mock.method(runtime, 'getImageStartupConfiguration', async (imageId) => {
     assert.equal(imageId, runtime.builds.get(db.image));
@@ -362,8 +362,34 @@ test('legacy preview recipes initialize a pinned PostgreSQL image without inheri
   const readSourceEnvironment = t.mock.method(runtime, 'getContainerEnvironment', async () => {
     throw new Error('Legacy recipes must not read the source environment');
   });
+  const databaseChecks = [];
+  runtime.runServiceCommand = async (id, command, timeout) => {
+    const service = runtime.services.find((entry) => entry.id === id);
+    assert.equal(service.name, db.name);
+    assert.notEqual(service.appId, app.id);
+    assert.equal(service.state, 'running');
+    assert.deepEqual(command, ['pg_isready', '-h', '127.0.0.1', '-t', '2']);
+    assert.equal(timeout, 3);
+    databaseChecks.push(id);
+    return { completed: true, exitCode: databaseChecks.length === 1 ? 1 : 0 };
+  };
+  const wait = applications.waitForService;
+  applications.waitForService = async (...args) => {
+    const checkReady = args[6];
+    if (checkReady) {
+      const service = await applications.service(args[0], args[1]);
+      await assert.rejects(checkReady(service.id), /not accepting TCP connections/);
+      await checkReady(service.id);
+    }
+    return wait(...args);
+  };
+  const initialize = runtime.runServiceInitializationCommand;
+  runtime.runServiceInitializationCommand = async (...args) => {
+    assert.equal(databaseChecks.length, 2);
+    return initialize(...args);
+  };
   const { id } = await applications.saveForkRecipe({
-    ...input, seed: undefined, services: [
+    ...input, services: [
       { serviceId: web.serviceId, environment: { DB_HOST: db.name } },
       { serviceId: db.serviceId, environment: { POSTGRES_PASSWORD: '' } },
     ],
@@ -422,7 +448,7 @@ test('a database-side seed uses the running preview dependency network, not the 
   const command = t.mock.method(runtime, 'runServiceInitializationCommand', async () => {});
   const result = await applications.deployFork(applications.forkRecipes.get(id), 'test/db');
   const db = runtime.services.find((s) => s.appId === result.appId && s.name === 'redis');
-  assert.deepEqual(command.mock.calls.at(-1).arguments, [db.id, seed.command, 'service']);
+  assert.deepEqual(command.mock.calls.at(-1).arguments, [db.id, seed.command, 'service', undefined, true]);
 });
 
 test('expired previews are cleaned up after restart and a later deploy starts fresh with the same recipe and token', async (t) => {

@@ -520,10 +520,14 @@ test('cleans up a failed one-shot initialization without changing the source Ser
   service.docker = {
     async listContainers() { return [{ Id: 'source', Labels: labels }]; },
     getContainer() { return source; },
-    async createContainer() {
+    async createContainer(options) {
       return {
         async start() {},
         async wait() { return { StatusCode: 23 }; },
+        async logs() {
+          assert.equal(options.HostConfig.LogConfig.Type, 'json-file');
+          return Buffer.from('error: relation "protected-schema.users" does not exist\n');
+        },
         async remove() { removed += 1; },
       };
     },
@@ -533,6 +537,13 @@ test('cleans up a failed one-shot initialization without changing the source Ser
   assert.equal(removed, 1);
   assert.equal(sourceLifecycleCalls, 0);
   assert.equal(service.initializingServices.size, 0);
+  await assert.rejects(service.runServiceInitializationCommand(serviceId, ['setup'], 'app', undefined, true), (error) => {
+    assert.equal(error.exitCode, 23);
+    assert.equal(error.reason, 'database_schema_missing');
+    assert.doesNotMatch(JSON.stringify(error) + error.message, /protected-schema/);
+    return true;
+  });
+  assert.equal(removed, 2);
   await assert.rejects(service.runServiceInitializationCommand(serviceId, []), /1-32 bounded arguments/);
   await assert.rejects(service.runServiceInitializationCommand(serviceId, ['setup'], 'service'), /requires a running Service/);
 });

@@ -11,7 +11,7 @@ import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normali
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
 import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
 import { configureForkEnvironments, isPostgresImage, type ForkEnvironmentSource } from './fork-environment.js';
-import { PreviewReadinessError, previewFailureReason, type PreviewDeployment, type PreviewProgress } from './preview-diagnostics.js';
+import { PreviewInitializationError, PreviewReadinessError, previewFailureReason, type PreviewDeployment, type PreviewProgress } from './preview-diagnostics.js';
 
 export class AppBusyError extends Error {
   readonly code = 'app_busy';
@@ -353,6 +353,10 @@ export class ApplicationService {
   }
 
   private async reportPreviewFailure(report: PreviewProgress, stage: PreviewDeployment['stage'], error: unknown) {
+    if (error instanceof PreviewInitializationError) {
+      report({ reason: error.reason, exitCode: error.exitCode });
+      return;
+    }
     if (!(error instanceof PreviewReadinessError)) {
       report({ reason: previewFailureReason(error, stage) });
       return;
@@ -498,17 +502,25 @@ export class ApplicationService {
         await this.docker.startContainer(item.containerId);
       }
       progress('verifying', 'checking supporting Services');
-      for (const item of dependencies) await this.waitForService(app.id, item.serviceId, item.service.imageId, null);
+      for (const item of dependencies) {
+        const checkReady = postgresServices.has(item.service.serviceId) ? async (containerId: string) => {
+          // Postgres can be running its Unix-socket-only setup server while the
+          // container is already running. Wait for the final TCP listener.
+          const result = await this.docker.runServiceCommand(containerId, ['pg_isready', '-h', '127.0.0.1', '-t', '2'], 3);
+          if (!result.completed || result.exitCode !== 0) throw new Error('PostgreSQL is not accepting TCP connections');
+        } : undefined;
+        await this.waitForService(app.id, item.serviceId, item.service.imageId, null, false, false, checkReady);
+      }
       await this.repositories.setStage(app.id, 'initializing', 'Initializing preview');
       for (const { service, update, containerId } of plan) {
         if (!update?.preDeployCommand) continue;
         progress('initializing', 'running the pre-deploy command', service.name);
-        await this.docker.runServiceInitializationCommand(containerId, update.preDeployCommand, 'app');
+        await this.docker.runServiceInitializationCommand(containerId, update.preDeployCommand, 'app', undefined, true);
       }
       if (recipe.seed) {
         const runner = plan.find((item) => item.service.serviceId === recipe.seed!.serviceId)!;
         progress('initializing', 'seeding the database', runner.service.name);
-        await this.docker.runServiceInitializationCommand(runner.containerId, recipe.seed.command, runner.update ? 'app' : 'service');
+        await this.docker.runServiceInitializationCommand(runner.containerId, recipe.seed.command, runner.update ? 'app' : 'service', undefined, true);
       }
       for (const item of plan) {
         if (!item.update) continue;
@@ -630,7 +642,8 @@ export class ApplicationService {
           await this.docker.assertImageIdentity(update.image, update.imageId);
           run = { ...run, preDeployCommandsStarted: true };
           await this.repositories.saveUpdateRun(app.id, run);
-          await this.docker.runServiceInitializationCommand(service.id, update.preDeployCommand, 'app', update.imageId);
+          if (preview) await this.docker.runServiceInitializationCommand(service.id, update.preDeployCommand, 'app', update.imageId, true);
+          else await this.docker.runServiceInitializationCommand(service.id, update.preDeployCommand, 'app', update.imageId);
         }
         failedStage = 'deploying';
         preview?.report({ stage: 'deploying', step: 'starting the updated containers', service: undefined });
@@ -1331,7 +1344,10 @@ export class ApplicationService {
     });
   }
 
-  private async waitForService(appId: string, serviceId: string, imageId: string, healthPath: string | null, singleProbe = false, candidateOnly = false) {
+  private async waitForService(
+    appId: string, serviceId: string, imageId: string, healthPath: string | null,
+    singleProbe = false, candidateOnly = false, checkReady?: (containerId: string) => Promise<void>,
+  ) {
     const service = await this.service(appId, serviceId);
     const domain = service.domains.find((candidate) => candidate.managed) ?? service.domains.find((candidate) => candidate.primary) ?? service.domains[0];
     const started = Date.now();
@@ -1347,6 +1363,7 @@ export class ApplicationService {
         }
         if (inspection.imageId !== imageId) throw new Error('Service is not using the expected built image');
         if (inspection.state !== 'running' || (inspection.health !== null && inspection.health !== 'healthy')) throw new Error('Service is not healthy and running');
+        await checkReady?.(service.id);
         if (healthPath !== null) {
           const port = inspection.ports.find((candidate) => candidate.target.endsWith('/tcp'));
           if (!port || !domain) throw new Error('Web Service has no published port or domain');

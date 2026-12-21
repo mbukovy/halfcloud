@@ -5,8 +5,10 @@ import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import Docker from 'dockerode';
+import { PreviewInitializationError, previewFailureReason } from './preview-diagnostics.js';
 
 export type PortMap = Record<string, string>;
 
@@ -730,7 +732,7 @@ export class DockerService {
     }
   }
 
-  async runServiceInitializationCommand(id: string, command: string[], networkMode: ServiceCommandNetworkMode = 'app', updateImageId?: string) {
+  async runServiceInitializationCommand(id: string, command: string[], networkMode: ServiceCommandNetworkMode = 'app', updateImageId?: string, captureFailureReason = false) {
     if (!command.length || command.length > 32 || command.some((part) => !part || part.length > 4096 || part.includes('\0'))) {
       throw new Error('Initialization command must contain 1-32 bounded arguments');
     }
@@ -804,7 +806,7 @@ export class DockerService {
           PortBindings: {},
           PublishAllPorts: false,
           RestartPolicy: { Name: 'no' },
-          LogConfig: { Type: 'none', Config: {} },
+          LogConfig: captureFailureReason ? { Type: 'json-file', Config: { 'max-size': '64k', 'max-file': '2' } } : { Type: 'none', Config: {} },
           SecurityOpt: ['no-new-privileges'],
           PidsLimit: Math.min(inspection.HostConfig.PidsLimit ?? 512, 512),
           Mounts: mounts,
@@ -823,7 +825,16 @@ export class DockerService {
         operation.wait(),
         new Promise<never>((_resolve, reject) => abortController.signal.addEventListener('abort', () => reject(new Error('Initialization command timed out after 300 seconds')), { once: true })),
       ]);
-      if (result.StatusCode !== 0) throw new Error(`Initialization command failed with exit code ${result.StatusCode}`);
+      if (result.StatusCode !== 0) {
+        const error = new Error(`Initialization command failed with exit code ${result.StatusCode}`);
+        if (!captureFailureReason) throw error;
+        const output = await Promise.race([
+          operation.logs({ stdout: true, stderr: true, tail: 50 }).catch(() => undefined),
+          delay(2_000, undefined, { ref: false }),
+        ]);
+        const logs = output ? this.cleanDockerLog(Buffer.from(output)).slice(-16_384) : '';
+        throw new PreviewInitializationError(result.StatusCode, previewFailureReason(error, 'initializing', logs));
+      }
       return { serviceId, exitCode: result.StatusCode, completed: true };
     } catch (error) {
       if (abortController.signal.aborted) await operation.stop({ t: 5 }).catch(() => undefined);
