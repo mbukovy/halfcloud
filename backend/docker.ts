@@ -1497,6 +1497,17 @@ export class DockerService {
     if ((await this.docker.getImage(image).inspect()).Id !== imageId) throw new Error('The committed image is not available at its recorded tag');
   }
 
+  async getImageStartupConfiguration(imageId: string) {
+    const image = await this.docker.getImage(imageId).inspect();
+    const entrypoint = image.Config?.Entrypoint;
+    return {
+      references: [...image.RepoTags ?? [], ...image.RepoDigests ?? []],
+      entrypoint: typeof entrypoint === 'string' ? [entrypoint] : entrypoint ?? [],
+      command: image.Config?.Cmd ?? [],
+      environment: image.Config?.Env ?? [],
+    };
+  }
+
   private async prepareContainerReplacement(inspection: Docker.ContainerInspectInfo, name: string, changes: ContainerChanges): Promise<PreparedContainerReplacement> {
     const appId = inspection.Config.Labels?.['halfcloud.app.id'];
     if (!appId) throw new Error('Managed service is missing its App ID');

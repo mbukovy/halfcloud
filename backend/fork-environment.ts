@@ -4,32 +4,43 @@ import type { ForkService } from './fork-recipes.js';
 export interface ForkEnvironmentSource {
   name: string;
   runtimeName: string;
-  image: string;
   hostnames: string[];
   environment: Record<string, string>;
 }
 
 const postgresImage = /^(?:(?:docker\.io\/)?library\/|docker\.io\/)?postgres(?=[:@]|$)/;
+export function isPostgresImage(image: { references: string[]; entrypoint: string[]; command: string[]; environment: string[] }) {
+  // Retagged or mirrored official images may only have local references.
+  return image.references.some((reference) => postgresImage.test(reference)) || (
+    /(?:^|\/)docker-entrypoint\.sh$/.test(image.entrypoint[0] ?? '') && image.command[0] === 'postgres'
+    && image.environment.some((entry) => /^PG_MAJOR=\d+$/.test(entry))
+    && image.environment.some((entry) => entry.startsWith('PGDATA=/var/lib/postgresql/'))
+  );
+}
 type PostgresCredentials = { user: string; password: string };
 
-export function inheritForkEnvironments(
+export function configureForkEnvironments(
   services: ForkService[],
   overrides: Record<string, string>[],
   urls: Map<string, string>,
   sources: Map<string, ForkEnvironmentSource>,
+  postgresServices: ReadonlySet<string>,
 ) {
   const aliases = new Map<string, string>();
   const publicUrls = new Map<string, string>();
   const postgresCredentials = new Map<string, PostgresCredentials>();
   const environments = services.map((service, index) => {
-    const source = sources.get(service.serviceId)!;
+    const source = sources.get(service.serviceId);
     const settings = overrides[index]!;
-    const environment = { ...source.environment };
-    for (const alias of [service.name, source.name, source.runtimeName]) aliases.set(alias.toLowerCase(), service.name);
+    const environment = { ...source?.environment };
+    aliases.set(service.name.toLowerCase(), service.name);
+    if (source) {
+      for (const alias of [source.name, source.runtimeName]) aliases.set(alias.toLowerCase(), service.name);
+    }
     const previewUrl = urls.get(service.name);
-    if (previewUrl) for (const hostname of source.hostnames) publicUrls.set(hostname.toLowerCase(), previewUrl);
-    if (!service.update && postgresImage.test(source.image) && !Object.hasOwn(settings, 'POSTGRES_PASSWORD_FILE')) {
-      const password = settings.POSTGRES_PASSWORD ?? randomBytes(32).toString('hex');
+    if (previewUrl) for (const hostname of source?.hostnames ?? []) publicUrls.set(hostname.toLowerCase(), previewUrl);
+    if (postgresServices.has(service.serviceId) && !settings.POSTGRES_PASSWORD_FILE) {
+      const password = settings.POSTGRES_PASSWORD || randomBytes(32).toString('hex');
       environment.POSTGRES_PASSWORD = password;
       delete environment.POSTGRES_PASSWORD_FILE;
       postgresCredentials.set(service.name, { user: settings.POSTGRES_USER || environment.POSTGRES_USER || 'postgres', password });
@@ -53,7 +64,13 @@ export function inheritForkEnvironments(
         environment[passwordKey] = credentials.password;
       }
     }
-    return { ...environment, ...settings };
+    const result = { ...environment, ...settings };
+    const credentials = postgresCredentials.get(services[index]!.name);
+    if (credentials) {
+      result.POSTGRES_PASSWORD = credentials.password;
+      delete result.POSTGRES_PASSWORD_FILE;
+    }
+    return result;
   });
 }
 

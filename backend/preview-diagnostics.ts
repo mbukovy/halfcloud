@@ -15,6 +15,7 @@ export interface PreviewDeployment {
   service?: string;
   reason?: string;
   cleanup?: 'completed' | 'incomplete';
+  inheritsSourceEnvironment?: boolean;
 }
 
 export type PreviewProgress = (changes: Partial<Omit<PreviewDeployment, 'id' | 'recipeId' | 'sourceAppId' | 'branch' | 'startedAt' | 'updatedAt'>>) => void;

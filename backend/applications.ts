@@ -10,7 +10,7 @@ import { RedirectStore } from './redirects.js';
 import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normalizeRepositoryUrl, validateBranch, type RepositoryUpdateRun, type ServiceUpdateRecipe } from './repositories.js';
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
 import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
-import { inheritForkEnvironments } from './fork-environment.js';
+import { configureForkEnvironments, isPostgresImage, type ForkEnvironmentSource } from './fork-environment.js';
 import { PreviewReadinessError, previewFailureReason, type PreviewDeployment, type PreviewProgress } from './preview-diagnostics.js';
 
 export class AppBusyError extends Error {
@@ -318,6 +318,7 @@ export class ApplicationService {
     let attempt: PreviewDeployment = {
       id: deploymentId, recipeId: recipe.id, sourceAppId: recipe.sourceAppId, branch, startedAt, updatedAt: startedAt,
       status: 'running', stage: 'preparing', step: 'Finding the source App and preview',
+      inheritsSourceEnvironment: recipe.inheritEnvironment === true,
     };
     const report: PreviewProgress = (changes) => {
       attempt = { ...attempt, ...changes, updatedAt: new Date().toISOString() };
@@ -450,20 +451,24 @@ export class ApplicationService {
         await this.assertHostnameAvailable(item.hostname);
         urls.set(service.name, `https://${item.hostname}`);
       }
-      let environments = forkEnvironments(recipe.services, urls);
+      const sources = new Map<string, ForkEnvironmentSource>();
       if (recipe.inheritEnvironment) {
         const sourceServices = (await this.getApp(source.id, false)).services;
-        const sources = await Promise.all(recipe.services.map(async (service) => {
+        await Promise.all(recipe.services.map(async (service) => {
           const current = sourceServices.find((candidate) => candidate.serviceId === service.serviceId);
           if (!current) throw new ForkError('A selected source Service is missing. Create a recipe with the current Services.');
           const { environment } = await this.docker.getContainerEnvironment(current.id);
-          return [service.serviceId, {
-            name: current.name, runtimeName: current.runtimeName, image: current.image,
+          sources.set(service.serviceId, {
+            name: current.name, runtimeName: current.runtimeName,
             hostnames: current.domains.map((domain) => domain.hostname), environment,
-          }] as const;
+          });
         }));
-        environments = inheritForkEnvironments(recipe.services, environments, urls, new Map(sources));
       }
+      const dependenciesByRecipe = recipe.services.filter((service) => !service.update);
+      const recognized = await Promise.all(dependenciesByRecipe.map(async (service) =>
+        isPostgresImage(await this.docker.getImageStartupConfiguration(service.imageId)) ? service.serviceId : undefined));
+      const postgresServices = new Set(recognized.filter((id) => id !== undefined));
+      const environments = configureForkEnvironments(recipe.services, forkEnvironments(recipe.services, urls), urls, sources, postgresServices);
       for (const item of plan) {
         const { service, serviceId } = item;
         if (!service.update) continue;

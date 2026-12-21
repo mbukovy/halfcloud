@@ -111,6 +111,9 @@ async function fixture(t, { verify = true } = {}) {
     async listUnusedImages() { return { images: [], totalSize: 0 }; },
     async pruneUnusedImages() { return { deleted: 0, spaceReclaimed: 0 }; },
     async assertImageIdentity() {},
+    async getImageStartupConfiguration(imageId) {
+      return { references: [...this.builds].filter(([, id]) => id === imageId).map(([image]) => image), entrypoint: [], command: [], environment: [] };
+    },
     async hasContainerReplacements(appId) { return [...this.backups.values()].some((backup) => backup.appId === appId); },
     async activateStagedContainer(id) { events.push(`activate:${this.services.find((service) => service.id === id).name}`); },
     async beginContainerImageReplacement(id, image, staged = false) {
@@ -342,6 +345,35 @@ test('inheriting a fork recipe copies the source environment and scopes PostgreS
   assert.equal((await apps.get(preview.appId)).source.currentCommit, nextCommit);
   await applications.deployFork(recipe, 'feature/another');
   assert.notEqual(created[2].environment.POSTGRES_PASSWORD, password);
+});
+
+test('legacy preview recipes initialize a pinned PostgreSQL image without inheriting source secrets', async (t) => {
+  const { applications, input, runtime, created } = await previewFixture(t);
+  const [web, , db] = runtime.services;
+  t.mock.method(runtime, 'getImageStartupConfiguration', async (imageId) => {
+    assert.equal(imageId, runtime.builds.get(db.image));
+    return {
+      references: ['registry.example.test/mirror/postgres:17'],
+      entrypoint: ['/usr/local/bin/docker-entrypoint.sh'],
+      command: ['postgres'],
+      environment: ['PG_MAJOR=17', 'PGDATA=/var/lib/postgresql/data'],
+    };
+  });
+  const readSourceEnvironment = t.mock.method(runtime, 'getContainerEnvironment', async () => {
+    throw new Error('Legacy recipes must not read the source environment');
+  });
+  const { id } = await applications.saveForkRecipe({
+    ...input, seed: undefined, services: [
+      { serviceId: web.serviceId, environment: { DB_HOST: db.name } },
+      { serviceId: db.serviceId, environment: { POSTGRES_PASSWORD: '' } },
+    ],
+  });
+  await applications.deployFork(applications.forkRecipes.get(id), 'feature/legacy-postgres');
+  const [previewDb, previewWeb] = created;
+  assert.match(previewDb.environment.POSTGRES_PASSWORD, /^[a-f0-9]{64}$/);
+  assert.equal(previewWeb.environment.DB_PASSWORD, previewDb.environment.POSTGRES_PASSWORD);
+  assert.equal(readSourceEnvironment.mock.callCount(), 0);
+  assert.equal(applications.forkRecipes.listDeployments({ recipeId: id })[0].inheritsSourceEnvironment, false);
 });
 
 test('all-Service preview shares only new volumes, and rejects an omitted seed runner or unverified selection', async (t) => {

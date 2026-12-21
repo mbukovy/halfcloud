@@ -42,7 +42,8 @@ export function deployBranch(apps: ApplicationService): RequestHandler {
       response.status(error instanceof ForkError ? error.status : 502).json({
         error: error instanceof ForkError ? error.message : 'Deployment failed. Check preview deployment diagnostics in HalfCloud.',
         deploymentId,
-        ...(attempt && { stage: attempt.stage, step: attempt.step, service: attempt.service, reason: attempt.reason, cleanup: attempt.cleanup }),
+        ...(attempt && { stage: attempt.stage, step: attempt.step, service: attempt.service, reason: attempt.reason,
+          cleanup: attempt.cleanup, inheritsSourceEnvironment: attempt.inheritsSourceEnvironment }),
       });
     }
   };

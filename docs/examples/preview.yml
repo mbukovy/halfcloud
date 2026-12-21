@@ -42,8 +42,9 @@ jobs:
             fi
             if [ -s "$response" ]; then
               jq -c 'select(type == "object" and (.error | type) == "string") |
-                {error, deploymentId, stage, step, service, reason, cleanup} |
-                with_entries(select(.value | type == "string") | .value |= .[:300])' "$response" 2>/dev/null || true
+                {error, deploymentId, stage, step, service, reason, cleanup, inheritsSourceEnvironment} |
+                with_entries(select((.value | type) == "string" or (.key == "inheritsSourceEnvironment" and (.value | type) == "boolean")) |
+                  .value |= if type == "string" then .[:300] else . end)' "$response" 2>/dev/null || true
             fi
             echo '::error::HalfCloud preview request failed. In HalfCloud chat, ask to inspect this preview deployment by ID or branch.'
             exit "$curl_status"
