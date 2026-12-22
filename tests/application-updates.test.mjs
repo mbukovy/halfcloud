@@ -288,9 +288,12 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   assert.equal(updated.appId, preview.appId);
   assert.equal(updated.commit, nextCommit);
   assert.equal(updated.created, false);
+  assert.equal(applications.forkRecipes.setLifetime(recipe.id, 48).ttlHours, 48);
   const renewed = await applications.deployFork(recipe, branch);
   assert.equal(renewed.updated, false);
   assert.ok(renewed.expiresAt > updated.expiresAt);
+  assert.equal((await apps.get(preview.appId)).fork.ttlHours, 48);
+  assert.ok(Date.parse(renewed.expiresAt) - Date.now() >= 172_799_000);
   assert.deepEqual(events.filter((event) => ['migrate', 'prepare-schema', 'seed'].includes(event)), ['migrate', 'prepare-schema', 'seed', 'migrate']);
   assert.deepEqual(runtime.services.filter((s) => s.appId === app.id), initial);
   assert.equal((await apps.get(app.id)).source.currentCommit, currentCommit);

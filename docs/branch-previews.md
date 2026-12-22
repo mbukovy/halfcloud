@@ -69,6 +69,8 @@ Later pushes use the preview's normal deterministic Git updater. They retain its
 
 ## Expiration
 
+Change an existing recipe's lifetime in **Settings → API access** or ask HalfCloud chat to change it. New previews use the new lifetime immediately; existing previews use it after their next successful deployment. The deployment token stays the same.
+
 Each successful deployment resets the timer. Failed deployments do not renew it. HalfCloud checks expiry at startup and about once per minute, and lets in-progress deployments finish. On expiration it removes the preview's containers, routes, network, checkout, and data. Incomplete cleanup is retried on the next check. The source App, recipe, and token stay available. A later deployment of the same branch creates a fresh preview and runs any seed again.
 
 Previews created before expiration was introduced get 24 hours from the first expiration check. Closing a PR does not immediately remove its preview. Deleting a recipe revokes its token and leaves its previews running until their deadlines. Deleting the source removes its recipes and its deploy key, so private previews can no longer fetch updates.

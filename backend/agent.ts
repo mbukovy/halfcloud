@@ -9,7 +9,7 @@ import { createLanguageModel, redactProviderError } from './llm/index.js';
 import type { DeploymentProgress } from './docker.js';
 import { sanitizeGitHubWebhookMessages } from './github-webhook-context.js';
 import { branchSchema, deploymentCommandSchema, GitRepositoryError } from './repositories.js';
-import { previewSeedPreparationSchema, previewSetupStepSchema } from './fork-recipes.js';
+import { forkTtlHoursSchema, previewSeedPreparationSchema, previewSetupStepSchema } from './fork-recipes.js';
 export { legacyAzureProviderOptions as azureProviderOptions } from './llm/index.js';
 
 type TokenUsage = {
@@ -409,6 +409,11 @@ export async function createChatStream(
       description: 'List saved branch preview recipes with source App IDs and selected Services. Returns only summaries.',
       inputSchema: z.object({}),
       execute: async () => docker.forkRecipes.list(),
+    }),
+    configureBranchRecipeLifetime: tool({
+      description: 'Change the preview lifetime for an existing branch recipe to 1–720 whole hours. Find the recipe ID with listForkRecipes first. Applies to new previews and to existing previews on their next successful deploy; does not deploy or change the token.',
+      inputSchema: z.object({ recipeId: z.uuid(), ttlHours: forkTtlHoursSchema }).strict(),
+      execute: async ({ recipeId, ttlHours }) => docker.forkRecipes.setLifetime(recipeId, ttlHours),
     }),
     getBranchRecipePlan: tool({
       description: 'Inspect a verified source App to create a branch recipe. Lists Services, existing recipes, and whether deployment or first-deploy setup steps are on record. Returns no environment values or command arguments.',

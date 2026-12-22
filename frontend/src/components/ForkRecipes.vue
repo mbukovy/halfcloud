@@ -58,7 +58,7 @@ function selectRecipe(id: string) {
   resetMessages();
   recipeId.value = id;
   branch.value = '';
-  ttlHours.value = 24;
+  ttlHours.value = recipe.value?.ttlHours ?? 24;
   selectSource(props.initialSource || sources.value[0]?.id || '');
 }
 
@@ -94,6 +94,18 @@ function importValues(service: ContainerInfo) {
     const lines = variables.filter((v) => !v.protectedFromAI && !/[\r\n]/.test(v.value)).map((v) => `${v.name}=${v.value}`);
     environments.value[service.serviceId] = lines.join('\n');
     notice.value = lines.length ? 'Review imported values before saving. Branch code can read them.' : 'No unprotected single-line values to import.';
+  });
+}
+
+function saveLifetime() {
+  const current = recipe.value;
+  if (!current) return;
+  run('Saving preview lifetime…', async () => {
+    const result = await api<{ ttlHours: number }>(`${endpoint}/${current.id}/lifetime`, {
+      method: 'PUT', body: JSON.stringify({ ttlHours: ttlHours.value }),
+    });
+    current.ttlHours = ttlHours.value = result.ttlHours;
+    notice.value = 'Lifetime saved. Existing previews use it on their next successful deploy.';
   });
 }
 
@@ -180,6 +192,11 @@ function deleteRecipe() {
           <span>Expires after {{ recipe.ttlHours }}h</span>
           <span>{{ recipe.inheritEnvironment ? 'Copies source environment' : 'Custom environment only' }}</span>
         </div>
+        <form class="inline" @submit.prevent="saveLifetime">
+          <label for="saved-preview-lifetime">Preview lifetime (hours)</label>
+          <input id="saved-preview-lifetime" v-model.number="ttlHours" type="number" min="1" max="720" step="1" required>
+          <button class="button" :disabled="ttlHours === recipe.ttlHours">Save lifetime</button>
+        </form>
         <button type="button" class="text-button" @click="changeEnvironmentInheritance">{{ recipe.inheritEnvironment ? 'Stop copying source environment' : 'Copy source environment for new previews' }}</button>
         <form class="inline" @submit.prevent="run('Deploying…', deploy)">
           <input v-model.trim="branch" required maxlength="200" placeholder="feature/my-branch" aria-label="Git branch">

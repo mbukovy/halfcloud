@@ -353,6 +353,7 @@ function toolLabel(part: Record<string, unknown>) {
     getPreviewSeedStatus: 'Checking preview seed setup', configurePreviewSeedPreparation: 'Configuring preview seed preparation',
     getBranchRecipePlan: 'Reading the verified deployment', createBranchRecipeFromDeployment: 'Saving the branch recipe',
     replaceBranchRecipeFromDeployment: 'Replacing the branch recipe',
+    configureBranchRecipeLifetime: 'Saving preview lifetime',
     getContainerLogs: 'Reading logs', getContainerStats: 'Reading container metrics', getServerStats: 'Reading server metrics',
   };
   return labels[name] ?? name;

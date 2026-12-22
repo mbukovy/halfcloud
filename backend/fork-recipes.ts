@@ -186,6 +186,20 @@ export class ForkRecipeStore {
     if (!changed) throw new ForkError('Fork recipe not found', 404);
   }
 
+  setLifetime(id: string, hours: number) {
+    const ttlHours = forkTtlHoursSchema.parse(hours);
+    const row = this.db.prepare(`UPDATE fork_recipes
+      SET recipe = json_set(recipe, '$.ttlHours', ?), summary = json_set(summary, '$.ttlHours', ?)
+      WHERE id = ? RETURNING summary`).get(ttlHours, ttlHours, id);
+    if (!row) throw new ForkError('Fork recipe not found', 404);
+    return { recipeId: id, name: JSON.parse(String(row.summary)).name as string, ttlHours };
+  }
+
+  lifetime(id: string) {
+    const row = this.db.prepare("SELECT json_extract(recipe, '$.ttlHours') AS hours FROM fork_recipes WHERE id = ?").get(id);
+    if (row) return forkTtlHoursSchema.parse(row.hours ?? defaultForkTtlHours);
+  }
+
   seedStatus(id: string) {
     const recipe = this.get(id);
     const service = recipe.services.find((entry) => entry.serviceId === recipe.seed?.serviceId);

@@ -664,7 +664,7 @@ export class ApplicationService {
         const commit = refreshed.source!.resolvedCommit!;
         preview?.report({ commit });
         if (app.source?.currentCommit === commit && previousUpdates.every((recipe) => recipe.commit === commit)) {
-          if (app.fork) await this.apps.update(app.id, { fork: { ...app.fork, expiresAt: forkExpiration(app.fork.ttlHours) } });
+          if (app.fork) await this.apps.update(app.id, { fork: this.renewPreviewLifetime(app.fork) });
           return { appId: app.id, commit, updated: false, message: 'Already up to date' };
         }
         const updates: ServiceUpdateRecipe[] = [];
@@ -794,6 +794,11 @@ export class ApplicationService {
     });
   }
 
+  private renewPreviewLifetime(fork: NonNullable<AppRecord['fork']>) {
+    const ttlHours = this.forkRecipes.lifetime(fork.recipeId) ?? fork.ttlHours ?? defaultForkTtlHours;
+    return { ...fork, ttlHours, expiresAt: forkExpiration(ttlHours) };
+  }
+
   private async finishUpdate(appId: string, run: RepositoryUpdateRun) {
     if (await this.updateRuntimeGeneration(appId, run) !== 'committed') throw new Error('The running Services do not match the committed update');
     if (run.stagedContainers) {
@@ -809,7 +814,7 @@ export class ApplicationService {
     await this.repositories.saveServiceUpdates(appId, run.updates);
     const app = await this.apps.get(appId);
     await this.apps.update(appId, {
-      ...(app.fork ? { fork: { ...app.fork, expiresAt: forkExpiration(app.fork.ttlHours) } } : {}),
+      ...(app.fork ? { fork: this.renewPreviewLifetime(app.fork) } : {}),
       source: { ...app.source!, currentCommit: run.commit },
       deployment: { ...app.deployment, image: undefined, status: 'running', stage: 'running', message: 'Update complete', errorCode: undefined, updatedAt: new Date().toISOString() },
     });

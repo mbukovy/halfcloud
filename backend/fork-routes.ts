@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import express, { type RequestHandler } from 'express';
 import { z } from 'zod';
 import { AppBusyError, type ApplicationService } from './applications.js';
-import { ForkError, forkInputSchema } from './fork-recipes.js';
+import { ForkError, forkInputSchema, forkTtlHoursSchema } from './fork-recipes.js';
 import { branchSchema } from './repositories.js';
 
 const deployment = z.object({ branch: branchSchema }).strict();
@@ -56,6 +56,10 @@ export function forkManagement(apps: ApplicationService) {
   router.use((_request, response, next) => { response.set('Cache-Control', 'no-store'); next(); });
   router.get('/', (_request, response) => response.json(store.list()));
   router.post('/', async (request, response) => response.status(201).json(await apps.saveForkRecipe(forkInputSchema.parse(request.body))));
+  router.put('/:id/lifetime', (request, response) => {
+    const { ttlHours } = z.object({ ttlHours: forkTtlHoursSchema }).strict().parse(request.body);
+    response.json(store.setLifetime(request.params.id, ttlHours));
+  });
   router.put('/:id/environment-inheritance', (request, response) => {
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
     store.setEnvironmentInheritance(request.params.id, enabled);
