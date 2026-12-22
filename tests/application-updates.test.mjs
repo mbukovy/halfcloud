@@ -393,6 +393,18 @@ test('chat branch recipe keeps the existing token, copies every Service and repl
   assert.deepEqual(events.filter((event) => ['migrate', 'recorded', 'workspace', 'seed'].includes(event)), ['migrate', 'recorded', 'workspace', 'migrate']);
 });
 
+test('chat creates a branch recipe after the previous recipe was deleted', async (t) => {
+  const { applications, app, recipe } = await previewFixture(t);
+  applications.forkRecipes.delete(recipe.id);
+  assert.deepEqual((await applications.branchRecipePlan(app.id)).existingRecipes, []);
+  assert.deepEqual(await applications.saveBranchRecipe(app.id, { recipeId: recipe.id, extraSetup: [] }), {
+    saved: false, reason: 'replacement_not_available', existingRecipes: [],
+  });
+  const created = await applications.saveBranchRecipe(app.id, { extraSetup: [] });
+  assert.equal(created.saved, true);
+  assert.notEqual(created.id, recipe.id);
+});
+
 test('legacy preview recipes wait for their own PostgreSQL TCP listener before running a seed', async (t) => {
   const { applications, input, runtime, created, app } = await previewFixture(t);
   const [web, , db] = runtime.services;

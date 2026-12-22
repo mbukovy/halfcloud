@@ -301,13 +301,17 @@ export class ApplicationService {
 
   async saveBranchRecipe(appId: string, options: { recipeId?: string; extraSetup: PreviewSetupStep[] }) {
     const plan = await this.branchRecipePlan(appId);
+    if (options.recipeId && !plan.existingRecipes.some(({ id }) => id === options.recipeId)) {
+      return { saved: false as const, reason: 'replacement_not_available' as const, existingRecipes: plan.existingRecipes };
+    }
     const previous = options.recipeId ? this.forkRecipes.get(options.recipeId) : undefined;
     if (previous && previous.sourceAppId !== plan.appId) throw new ForkError('Choose a recipe belonging to this source App');
-    return this.saveForkRecipe({
+    const recipe = await this.saveForkRecipe({
       sourceAppId: plan.appId, name: previous?.name ?? `${plan.name.slice(0, 52)} previews`,
       ttlHours: previous?.ttlHours, inheritEnvironment: true,
       services: plan.services.map(({ id }) => ({ serviceId: id, environment: {} })),
     }, options);
+    return { ...recipe, saved: true as const };
   }
 
   async saveForkRecipe(input: ForkInput, fromDeployment?: { recipeId?: string; extraSetup: PreviewSetupStep[] }) {

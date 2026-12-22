@@ -352,6 +352,7 @@ function toolLabel(part: Record<string, unknown>) {
     listForkRecipes: 'Checking preview recipes', deployBranchPreview: 'Deploying branch preview',
     getPreviewSeedStatus: 'Checking preview seed setup', configurePreviewSeedPreparation: 'Configuring preview seed preparation',
     getBranchRecipePlan: 'Reading the verified deployment', createBranchRecipeFromDeployment: 'Saving the branch recipe',
+    replaceBranchRecipeFromDeployment: 'Replacing the branch recipe',
     getContainerLogs: 'Reading logs', getContainerStats: 'Reading container metrics', getServerStats: 'Reading server metrics',
   };
   return labels[name] ?? name;
@@ -590,7 +591,7 @@ function toolDetails(part: Record<string, unknown>) {
     details.push({ text: `Recipe: ${input.recipeId}` });
     details.push({ text: input.commands.length ? `Commands: ${JSON.stringify(input.commands)}` : 'Remove preparation commands' });
   }
-  if (name === 'createBranchRecipeFromDeployment' && Array.isArray(input?.extraSetup)) {
+  if (['createBranchRecipeFromDeployment', 'replaceBranchRecipeFromDeployment'].includes(name) && Array.isArray(input?.extraSetup)) {
     for (const raw of input.extraSetup) {
       const step = recordValue(raw);
       if (step) details.push({ text: `${step.phase === 'after-start' ? 'After start' : 'Before start'} · ${step.serviceId}: ${JSON.stringify(step.command)}` });
@@ -743,8 +744,8 @@ function approvalCopy(part: Record<string, unknown>) {
     detail: 'This replaces the preparation commands for this recipe. They run before the existing seed on the first deployment of each new preview and can change its data.',
     targets,
   };
-  if (name === 'createBranchRecipeFromDeployment') return {
-    title: recordValue(part.input)?.recipeId ? 'Replace this branch recipe?' : 'Save this branch recipe?',
+  if (name === 'createBranchRecipeFromDeployment' || name === 'replaceBranchRecipeFromDeployment') return {
+    title: name === 'replaceBranchRecipeFromDeployment' ? 'Replace this branch recipe?' : 'Save this branch recipe?',
     detail: 'New previews copy all source variables, including secrets, and replay saved setup. Branch code can read the variables. Replacing a recipe keeps its token and replaces its custom preview settings.',
     targets,
   };
