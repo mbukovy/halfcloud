@@ -253,6 +253,7 @@ async function previewFixture(t) {
 
 test('branch previews reuse saved builds, isolate storage and environment, and only seed once across pushes', async (t) => {
   const { applications, recipe: originalRecipe, app, events, runtime, created, apps, environment, repositories } = await previewFixture(t);
+  process.env.HALFCLOUD_BASE_DOMAIN = '31.97.32.14.nip.io';
   const { token } = applications.forkRecipes.issueToken(originalRecipe.id);
   const setup = applications.forkRecipes.setSeedPreparation(originalRecipe.id, [['prepare-schema']]);
   assert.equal(setup.seedService, 'web');
@@ -274,6 +275,7 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   assert.deepEqual(db.namedVolumes, { 'data-0': '/data' });
   assert.deepEqual(db.sharedVolumes, {});
   assert.equal(web.environment.BASE_URL, preview.urls[0]);
+  assert.match(preview.urls[0], /^https:\/\/web-[a-f0-9]{8}-1-app\.31\.97\.32\.14\.nip\.io$/);
   assert.equal(web.environment.DB, `redis://:${db.environment.PASSWORD}@redis`);
   assert.ok(!web.environment.API_KEY);
   assert.ok((await environment.list(web.serviceId)).every((variable) => variable.protectedFromAI));

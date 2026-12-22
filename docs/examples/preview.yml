@@ -41,10 +41,18 @@ jobs:
               awk 'tolower($1) == "x-halfcloud-deployment-id:" { sub(/\r$/, "", $2); if ($2 ~ /^[a-f0-9-]+$/ && length($2) == 36) print "HalfCloud deployment ID: " $2 }' "$headers"
             fi
             if [ -s "$response" ]; then
-              jq -c 'select(type == "object" and (.error | type) == "string") |
-                {error, deploymentId, stage, step, service, reason, exitCode, cleanup, inheritsSourceEnvironment} |
-                with_entries(select(.value | type == "string" or type == "number" or type == "boolean") |
-                  .value |= if type == "string" then .[:300] else . end)' "$response" 2>/dev/null || true
+              jq -c '
+                def safe_fields:
+                  with_entries(select(.value | type == "string" or type == "number" or type == "boolean") |
+                    .value |= if type == "string" then .[:300] else . end);
+                select(type == "object" and (.error | type) == "string") |
+                ({error, deploymentId, stage, step, service, reason, exitCode, cleanup, inheritsSourceEnvironment} | safe_fields)
+                + (if (.readiness | type) == "object" then {
+                    readiness: (.readiness |
+                      ({hostname, containerState, containerHealth, localStatus, publicStatus} | safe_fields)
+                      + (if (.failure | type) == "object"
+                         then {failure: (.failure | {endpoint, kind, code} | safe_fields)} else {} end))
+                  } else {} end)' "$response" 2>/dev/null || true
             fi
             echo '::error::HalfCloud preview request failed. In HalfCloud chat, ask to inspect this preview deployment by ID or branch.'
             exit "$curl_status"

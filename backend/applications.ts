@@ -2046,7 +2046,11 @@ export class ApplicationService {
   private defaultHostname(name: string) {
     const domain = process.env.HALFCLOUD_BASE_DOMAIN;
     if (!domain) throw new Error('HALFCLOUD_BASE_DOMAIN is required to expose applications');
-    return `${name.toLowerCase()}.${domain}`;
+    const label = name.toLowerCase();
+    // nip.io can read a trailing numeric suffix as the first IPv4 octet.
+    const safeLabel = /\.nip\.io\.?$/i.test(domain) && /\d$/.test(label)
+      ? `${label.slice(0, 59).replace(/-+$/, '')}-app` : label;
+    return `${safeLabel}.${domain}`;
   }
 
   private async createServiceRecord(appId: string, input: Omit<CreateContainerInput, 'appId' | 'serviceId' | 'serviceName' | 'publicName' | 'name' | 'start'> & { name: string }, onProgress?: (progress: DeploymentProgress) => void) {
