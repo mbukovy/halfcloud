@@ -17,12 +17,44 @@ export interface PreviewDeployment {
   exitCode?: number;
   cleanup?: 'completed' | 'incomplete';
   inheritsSourceEnvironment?: boolean;
+  readiness?: PreviewReadiness;
+}
+
+export interface PreviewReadiness {
+  hostname?: string;
+  containerState?: string;
+  containerHealth?: string | null;
+  localStatus?: number;
+  publicStatus?: number;
+  failure?: { endpoint: 'local' | 'public'; kind: 'dns' | 'tls' | 'timeout' | 'connection'; code?: string };
+}
+
+export function readinessConnectionFailure(endpoint: 'local' | 'public', error: unknown): NonNullable<PreviewReadiness['failure']> {
+  const codes: Record<string, NonNullable<PreviewReadiness['failure']>['kind']> = {
+    ENOTFOUND: 'dns', EAI_AGAIN: 'dns', ENODATA: 'dns',
+    CERT_HAS_EXPIRED: 'tls', CERT_NOT_YET_VALID: 'tls', DEPTH_ZERO_SELF_SIGNED_CERT: 'tls',
+    SELF_SIGNED_CERT_IN_CHAIN: 'tls', UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'tls', UNABLE_TO_GET_ISSUER_CERT_LOCALLY: 'tls',
+    ERR_TLS_CERT_ALTNAME_INVALID: 'tls', ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR: 'tls', ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE: 'tls',
+    TimeoutError: 'timeout', UND_ERR_CONNECT_TIMEOUT: 'timeout', UND_ERR_HEADERS_TIMEOUT: 'timeout', ETIMEDOUT: 'timeout',
+    ECONNREFUSED: 'connection', ECONNRESET: 'connection', ENETUNREACH: 'connection', EHOSTUNREACH: 'connection', UND_ERR_SOCKET: 'connection',
+  };
+  const pending = [error];
+  for (let index = 0; index < pending.length && index < 12; index++) {
+    const item = pending[index];
+    if (!(item instanceof Error)) continue;
+    const { code } = item as NodeJS.ErrnoException;
+    const known = code ?? item.name;
+    if (Object.hasOwn(codes, known)) return { endpoint, kind: codes[known]!, code: known };
+    pending.push(item.cause);
+    if (item instanceof AggregateError) pending.push(...item.errors.slice(0, 4));
+  }
+  return { endpoint, kind: 'connection' };
 }
 
 export type PreviewProgress = (changes: Partial<Omit<PreviewDeployment, 'id' | 'recipeId' | 'sourceAppId' | 'branch' | 'startedAt' | 'updatedAt'>>) => void;
 
 export class PreviewReadinessError extends Error {
-  constructor(readonly service: string, readonly containerId: string, detail: string) {
+  constructor(readonly service: string, readonly containerId: string, detail: string, readonly readiness: PreviewReadiness) {
     super(`${service}: ${detail}`);
   }
 }

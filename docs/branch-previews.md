@@ -55,6 +55,8 @@ curl --fail-with-body "$HALFCLOUD_URL/api/deploy" \
 
 The workflow logs the HTTP status, duration, and the diagnostic summary if HalfCloud returns one. A proxy can also return 502, so the status alone does not identify the cause. Ask HalfCloud chat to **inspect the preview deployment** by the deployment ID shown in CI, or by branch if CI did not get an ID. HalfCloud keeps recent diagnostic summaries even when a failed preview is cleaned up. VPS operators can also search `journalctl -u halfcloud.service` for `[preview:<deployment-id>]`. Raw build output, credentials, and container logs are not sent to GitHub or stored in the diagnostic history.
 
+Once a new preview answers locally, HalfCloud gives its new public HTTPS route up to two minutes to become reachable. Failed checks retain the hostname, container state, local and public HTTP status if available, and a sanitized DNS, TLS, timeout, or connection failure classification.
+
 For recognized PostgreSQL Services, HalfCloud checks that the database is accepting TCP connections before running migrations or the optional seed. If a seed requires tables that the App normally creates in its startup command, configure a pre-deploy migration or run the migration before the seed in that recipe. Failed preview initialization commands retain their exit code and recognized failure category.
 
 You can ask HalfCloud chat to prepare the schema before an existing preview seed. Review and approve the exact commands in chat. They run on the recipe's seed Service after any saved pre-deploy commands and before the existing seed, only when creating a new preview. The recipe keeps its GitHub token.

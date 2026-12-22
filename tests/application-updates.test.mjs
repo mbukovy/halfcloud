@@ -1700,3 +1700,30 @@ test('readiness rejects wrong images, startup crash loops, unhealthy containers 
     assert.equal(fetch.mock.callCount(), scenario.fetches);
   });
 });
+
+test('new preview waits past local startup deadline for HTTPS and retains the TLS failure', async (t) => {
+  const f = await fixture(t);
+  const web = f.runtime.services[0];
+  const [{ hostname }] = await f.domains.get(web.serviceId);
+  f.wait.mock.restore();
+  let now = 0;
+  let publicProbes = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.startsWith('https:')) {
+      now = ++publicProbes === 1 ? 31_000 : 121_000;
+      const cause = Object.assign(new Error('private raw diagnostic'), { code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' });
+      throw new TypeError('fetch failed', { cause });
+    }
+    return { status: 200 };
+  });
+  await assert.rejects(f.applications.waitForService(f.app.id, web.serviceId, f.built[0].imageId, '/ready', false, false, undefined, true), (error) => {
+    assert.deepEqual(error.readiness, {
+      hostname, containerState: 'running', containerHealth: null, localStatus: 200,
+      failure: { endpoint: 'public', kind: 'tls', code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' },
+    });
+    assert.doesNotMatch(JSON.stringify(error), /private raw diagnostic/);
+    return true;
+  });
+  assert.equal(publicProbes, 2);
+});

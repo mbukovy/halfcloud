@@ -11,7 +11,7 @@ import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normali
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
 import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, previewSetupStepSchema, type PreviewSetupStep, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
 import { configureForkEnvironments, isPostgresImage, type ForkEnvironmentSource } from './fork-environment.js';
-import { PreviewInitializationError, PreviewReadinessError, previewFailureReason, type PreviewDeployment, type PreviewProgress } from './preview-diagnostics.js';
+import { PreviewInitializationError, PreviewReadinessError, previewFailureReason, readinessConnectionFailure, type PreviewDeployment, type PreviewProgress, type PreviewReadiness } from './preview-diagnostics.js';
 
 export class AppBusyError extends Error {
   readonly code = 'app_busy';
@@ -405,7 +405,7 @@ export class ApplicationService {
       Promise.resolve().then(() => this.docker.getContainerLogs(error.containerId, 50)).catch(() => undefined),
       delay(2_000, undefined, { ref: false }),
     ]);
-    report({ reason: previewFailureReason(error, stage, output?.logs.slice(-16_384)), service: error.service });
+    report({ reason: previewFailureReason(error, stage, output?.logs.slice(-16_384)), service: error.service, readiness: error.readiness });
   }
 
   private forkExpired(app: AppRecord) {
@@ -596,7 +596,7 @@ export class ApplicationService {
       progress('verifying', 'checking preview health');
       await this.repositories.setStage(app.id, 'verifying', 'Checking preview health');
       const updates = plan.flatMap((item) => item.update ?? []);
-      await Promise.all(updates.map((u) => this.waitForService(app.id, u.serviceId, u.imageId, u.healthPath)));
+      await Promise.all(updates.map((u) => this.waitForService(app.id, u.serviceId, u.imageId, u.healthPath, false, false, undefined, true)));
       await Promise.all(plan.map(({ service, serviceId, update }) =>
         this.waitForService(app.id, serviceId, update?.imageId ?? service.imageId, update?.healthPath ?? null, true)));
       progress('finalizing', 'saving the verified preview');
@@ -1421,7 +1421,7 @@ export class ApplicationService {
 
   private async waitForService(
     appId: string, serviceId: string, imageId: string, healthPath: string | null,
-    singleProbe = false, candidateOnly = false, checkReady?: (containerId: string) => Promise<void>,
+    singleProbe = false, candidateOnly = false, checkReady?: (containerId: string) => Promise<void>, newPreview = false,
   ) {
     const service = await this.service(appId, serviceId);
     const domain = service.domains.find((candidate) => candidate.managed) ?? service.domains.find((candidate) => candidate.primary) ?? service.domains[0];
@@ -1429,9 +1429,15 @@ export class ApplicationService {
     let deadline = started + 30_000;
     let successes = 0;
     let lastError = 'Service did not become ready';
+    let readiness: PreviewReadiness = {};
+    let publicDeadline: number | undefined;
+    let retryUntil: number;
     do {
+      readiness = { hostname: domain?.hostname };
       try {
         const inspection = await this.docker.inspectContainer(service.id);
+        readiness.containerState = inspection.state;
+        readiness.containerHealth = inspection.health;
         if (inspection.healthcheck) {
           const check = inspection.healthcheck;
           deadline = started + Math.min(300_000, Math.max(30_000, check.startPeriodMs + check.intervalMs + check.timeoutMs + 5_000));
@@ -1443,12 +1449,21 @@ export class ApplicationService {
           const port = inspection.ports.find((candidate) => candidate.target.endsWith('/tcp'));
           if (!port || !domain) throw new Error('Web Service has no published port or domain');
           const response = await fetch(`http://127.0.0.1:${port.hostPort}${healthPath}`, { redirect: 'manual', signal: AbortSignal.timeout(3_000) })
-            .catch((cause: unknown) => { throw new Error('Application health check could not connect', { cause }); });
+            .catch((cause: unknown) => {
+              readiness.failure = readinessConnectionFailure('local', cause);
+              throw new Error('Application health check could not connect', { cause });
+            });
+          readiness.localStatus = response.status;
           await response.body?.cancel();
           if (response.status < 200 || response.status >= 400) throw new Error(`Application health check returned HTTP ${response.status}`);
           if (!candidateOnly) {
+            if (newPreview) publicDeadline ??= Date.now() + 120_000;
             const publicResponse = await fetch(`https://${domain.hostname}${healthPath}`, { redirect: 'manual', signal: AbortSignal.timeout(3_000) })
-              .catch((cause: unknown) => { throw new Error('Public health check could not connect', { cause }); });
+              .catch((cause: unknown) => {
+                readiness.failure = readinessConnectionFailure('public', cause);
+                throw new Error('Public health check could not connect', { cause });
+              });
+            readiness.publicStatus = publicResponse.status;
             await publicResponse.body?.cancel();
             const protectedRoute = domain.access.type === 'basic_auth' && publicResponse.status === 401;
             if (!protectedRoute && (publicResponse.status < 200 || publicResponse.status >= 400)) throw new Error(`Public health check returned HTTP ${publicResponse.status}`);
@@ -1456,14 +1471,19 @@ export class ApplicationService {
         }
         if (++successes >= (singleProbe ? 1 : 3)) return;
       } catch (error) {
-        if (singleProbe) throw error;
         successes = 0;
         lastError = error instanceof Error ? error.message : 'Service health check failed';
+        if (singleProbe) {
+          if (!readiness.failure && readiness.localStatus === undefined && readiness.publicStatus === undefined) throw error;
+          throw new PreviewReadinessError(service.name, service.id, lastError, readiness);
+        }
       }
-      if (Date.now() >= deadline) break;
+      retryUntil = readiness.failure?.endpoint === 'public' || readiness.publicStatus !== undefined
+        ? Math.max(deadline, publicDeadline ?? 0) : deadline;
+      if (Date.now() >= retryUntil) break;
       await delay(1_000);
-    } while (Date.now() < deadline);
-    throw new PreviewReadinessError(service.name, service.id, lastError);
+    } while (Date.now() < retryUntil);
+    throw new PreviewReadinessError(service.name, service.id, lastError, readiness);
   }
   listManagedVolumes(filter?: ManagedVolumeFilter) { return this.docker.listManagedVolumes(filter); }
   listDockerVolumes(unusedOnly?: boolean) { return this.docker.listDockerVolumes(unusedOnly); }
