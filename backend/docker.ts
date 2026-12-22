@@ -1226,9 +1226,12 @@ export class DockerService {
   async getContainerEnvironment(id: string) {
     const container = await this.managedContainer(id);
     const inspection = await container.inspect();
+    const appId = inspection.Config.Labels?.['halfcloud.app.id'];
+    const endpoint = appId ? inspection.NetworkSettings.Networks?.[appNetworkName(appId)] : undefined;
     return {
       containerId: container.id,
       name: inspection.Config.Labels?.['halfcloud.service.id'] ?? inspection.Name.replace(/^\//, ''),
+      privateAddresses: [...endpoint?.Aliases ?? [], endpoint?.IPAddress, endpoint?.GlobalIPv6Address].filter((value): value is string => Boolean(value)),
       environment: Object.fromEntries((inspection.Config.Env ?? []).map((entry) => {
         const separator = entry.indexOf('=');
         return [entry.slice(0, separator), entry.slice(separator + 1)];

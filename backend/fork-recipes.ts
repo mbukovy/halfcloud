@@ -11,6 +11,12 @@ const serviceId = z.string().regex(/^service_[a-zA-Z0-9_-]{1,120}$/);
 export const defaultForkTtlHours = 24;
 export const forkTtlHoursSchema = z.number().int().min(1).max(720);
 export const previewSeedPreparationSchema = z.array(deploymentCommandSchema).max(5);
+export const previewSetupStepSchema = z.object({
+  serviceId, command: deploymentCommandSchema,
+  network: z.enum(['app', 'service']).default('app'),
+  phase: z.enum(['before-start', 'after-start']).default('before-start'),
+}).strict();
+export type PreviewSetupStep = z.infer<typeof previewSetupStepSchema>;
 export function forkExpiration(hours = defaultForkTtlHours, now = Date.now()) {
   return new Date(now + hours * 3_600_000).toISOString();
 }
@@ -41,6 +47,8 @@ export interface ForkRecipe extends Omit<ForkInput, 'services'> {
   id: string;
   repository: string;
   services: ForkService[];
+  setup?: PreviewSetupStep[];
+  recordedSetup?: PreviewSetupStep[];
 }
 
 export class ForkError extends Error {
@@ -127,19 +135,42 @@ export class ForkRecipeStore {
         started_at TEXT NOT NULL,
         summary TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS initial_deployment_steps (
+        app_id TEXT PRIMARY KEY,
+        steps TEXT NOT NULL
+      ) STRICT;
       UPDATE preview_deployments
       SET summary = json_set(summary, '$.status', 'interrupted')
       WHERE json_extract(summary, '$.status') = 'running';`);
   }
 
-  save(input: Omit<ForkRecipe, 'id'>) {
-    const id = randomUUID();
+  save(input: Omit<ForkRecipe, 'id'>, existingId?: string) {
+    const id = existingId ?? randomUUID();
     const ttlHours = input.ttlHours ?? defaultForkTtlHours;
     const summary = { id, name: input.name, sourceAppId: input.sourceAppId, services: input.services.map((s) => s.name),
       seeded: !!input.seed, ttlHours, inheritEnvironment: input.inheritEnvironment ?? false };
+    const recipe = JSON.stringify({ ...input, id, ttlHours });
+    if (existingId) {
+      const row = this.db.prepare(`UPDATE fork_recipes SET recipe = ?, summary = ? WHERE id = ? AND source_app_id = ?
+        RETURNING token_hash IS NOT NULL AS active`).get(recipe, JSON.stringify(summary), id, input.sourceAppId);
+      if (!row) throw new ForkError('Choose a recipe belonging to this source App');
+      return { ...summary, hasToken: Boolean(row.active) };
+    }
     this.db.prepare('INSERT INTO fork_recipes(id, source_app_id, recipe, summary) VALUES (?, ?, ?, ?)')
-      .run(id, input.sourceAppId, JSON.stringify({ ...input, id, ttlHours }), JSON.stringify(summary));
+      .run(id, input.sourceAppId, recipe, JSON.stringify(summary));
     return { ...summary, hasToken: false };
+  }
+
+  initialSteps(appId: string): PreviewSetupStep[] {
+    const row = this.db.prepare('SELECT steps FROM initial_deployment_steps WHERE app_id = ?').get(appId);
+    return row ? JSON.parse(String(row.steps)) : [];
+  }
+
+  recordInitialStep(appId: string, step: PreviewSetupStep) {
+    const steps = this.initialSteps(appId);
+    if (steps.length >= 30 || steps.some((entry) => isDeepStrictEqual(entry, step))) return;
+    this.db.prepare(`INSERT INTO initial_deployment_steps(app_id, steps) VALUES (?, ?)
+      ON CONFLICT(app_id) DO UPDATE SET steps = excluded.steps`).run(appId, JSON.stringify([...steps, step]));
   }
 
   list() {
@@ -217,6 +248,9 @@ export class ForkRecipeStore {
 
   revoke(id: string) { this.db.prepare('UPDATE fork_recipes SET token_hash = NULL WHERE id = ?').run(id); }
   delete(id: string) { this.db.prepare('DELETE FROM fork_recipes WHERE id = ?').run(id); }
-  deleteSource(appId: string) { this.db.prepare('DELETE FROM fork_recipes WHERE source_app_id = ?').run(appId); }
+  deleteSource(appId: string) {
+    this.db.prepare('DELETE FROM fork_recipes WHERE source_app_id = ?').run(appId);
+    this.db.prepare('DELETE FROM initial_deployment_steps WHERE app_id = ?').run(appId);
+  }
   close() { this.db.close(); }
 }

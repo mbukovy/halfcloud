@@ -310,7 +310,7 @@ test('inheriting a fork recipe copies the source environment and scopes PostgreS
   const sourceEnvironments = {
     [web.id]: {
       API_KEY: secret, MULTILINE: 'line one\nline two', APP_URL: sourceUrl, CALLBACK: `${sourceUrl}/auth/callback?login=1`,
-      DB_HOST: db.runtimeName, DB_USER: 'cashopti', DB_PASSWORD: dbPassword,
+      DB_HOST: '172.23.0.5', DB_USER: 'cashopti', DB_PASSWORD: dbPassword, CACHE_URL: `redis://${db.runtimeName}:6379/0`,
       DATABASE_URL: `postgresql://cashopti:${dbPassword}@${db.runtimeName}:5432/cashopti?sslmode=disable`,
       EXTERNAL_URL: `postgresql://another:${dbPassword}@external.example.org/other`, LOG_LEVEL: 'info',
     },
@@ -319,7 +319,7 @@ test('inheriting a fork recipe copies the source environment and scopes PostgreS
   t.mock.method(runtime, 'getContainerEnvironment', async (id) => {
     const service = runtime.services.find((entry) => entry.id === id);
     assert.equal(service.appId, app.id);
-    return { name: service.serviceId, environment: sourceEnvironments[id] };
+    return { name: service.serviceId, environment: sourceEnvironments[id], privateAddresses: id === db.id ? ['172.23.0.5'] : [] };
   });
   const summary = await applications.saveForkRecipe({
     ...input, inheritEnvironment: true, seed: undefined, services: [
@@ -340,6 +340,7 @@ test('inheriting a fork recipe copies the source environment and scopes PostgreS
   assert.equal(previewWeb.environment.APP_URL, preview.urls[0]);
   assert.equal(previewWeb.environment.CALLBACK, `${preview.urls[0]}/auth/callback?login=1`);
   assert.equal(previewWeb.environment.DB_HOST, db.name);
+  assert.equal(previewWeb.environment.CACHE_URL, `redis://${db.name}:6379/0`);
   assert.equal(previewWeb.environment.DB_PASSWORD, password);
   assert.equal(previewWeb.environment.DATABASE_URL, `postgresql://cashopti:${password}@${db.name}:5432/cashopti?sslmode=disable`);
   assert.equal(previewWeb.environment.EXTERNAL_URL, sourceEnvironments[web.id].EXTERNAL_URL);
@@ -351,6 +352,45 @@ test('inheriting a fork recipe copies the source environment and scopes PostgreS
   assert.equal((await apps.get(preview.appId)).source.currentCommit, nextCommit);
   await applications.deployFork(recipe, 'feature/another');
   assert.notEqual(created[2].environment.POSTGRES_PASSWORD, password);
+});
+
+test('chat branch recipe keeps the existing token, copies every Service and replays setup once in the new preview', async (t) => {
+  const { applications, apps, app, recipe: oldRecipe, runtime, events } = await previewFixture(t);
+  const [web, worker] = runtime.services;
+  const { token } = applications.forkRecipes.issueToken(oldRecipe.id);
+  const initialize = runtime.runServiceInitializationCommand;
+  runtime.runServiceInitializationCommand = async (id, [command], network, ...rest) => {
+    if (['recorded', 'workspace'].includes(command)) {
+      const service = runtime.services.find((s) => s.id === id);
+      if (service.appId !== app.id) {
+        assert.equal(service.name, command === 'recorded' ? 'web' : 'worker');
+        assert.equal(service.state, 'running');
+        events.push(command);
+      }
+      return { completed: true };
+    }
+    return initialize(id, [command], network, ...rest);
+  };
+  const source = (await apps.get(app.id)).source;
+  await apps.update(app.id, { source: { ...source, currentCommit: undefined } });
+  await applications.runServiceInitializationCommand(app.id, web.serviceId, ['recorded']);
+  await apps.update(app.id, { source });
+  const plan = await applications.branchRecipePlan(app.id);
+  assert.equal(plan.services.find((s) => s.id === web.serviceId).recordedFirstDeploySteps, 1);
+  assert.ok(!JSON.stringify(plan).includes('"recorded"'));
+  const result = await applications.saveBranchRecipe(app.id, { recipeId: oldRecipe.id, extraSetup: [
+    { serviceId: worker.serviceId, command: ['workspace'], network: 'app', phase: 'after-start' },
+  ] });
+  assert.equal(result.id, oldRecipe.id);
+  assert.equal(result.hasToken, true);
+  assert.equal(result.services.length, 3);
+  const recipe = applications.forkRecipes.authenticate(`Bearer ${token}`);
+  assert.equal(recipe.inheritEnvironment, true);
+  assert.equal(recipe.seed, undefined);
+  assert.ok(recipe.services.every((service) => !Object.keys(service.environment).length));
+  await applications.deployFork(recipe, 'feature/chat-recipe');
+  await applications.deployFork(recipe, 'feature/chat-recipe');
+  assert.deepEqual(events.filter((event) => ['migrate', 'recorded', 'workspace', 'seed'].includes(event)), ['migrate', 'recorded', 'workspace', 'migrate']);
 });
 
 test('legacy preview recipes wait for their own PostgreSQL TCP listener before running a seed', async (t) => {

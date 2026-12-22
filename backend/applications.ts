@@ -9,7 +9,7 @@ import { RouteAccessRequestStore, assertBasicAuthPassword, assertBasicAuthUserna
 import { RedirectStore } from './redirects.js';
 import { deploymentCommandSchema, GitRepositoryError, RepositoryService, normalizeRepositoryUrl, validateBranch, type RepositoryUpdateRun, type ServiceUpdateRecipe } from './repositories.js';
 import { GitHubWebhookService, GitHubWebhookError, type GitHubWebhookTarget } from './github-webhooks.js';
-import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
+import { ForkError, ForkRecipeStore, checkForkServices, defaultForkTtlHours, forkEnvironments, forkExpiration, forkName, forkStorage, previewSetupStepSchema, type PreviewSetupStep, type ForkInput, type ForkRecipe, type ForkService } from './fork-recipes.js';
 import { configureForkEnvironments, isPostgresImage, type ForkEnvironmentSource } from './fork-environment.js';
 import { PreviewInitializationError, PreviewReadinessError, previewFailureReason, type PreviewDeployment, type PreviewProgress } from './preview-diagnostics.js';
 
@@ -281,7 +281,36 @@ export class ApplicationService {
     });
   }
 
-  async saveForkRecipe(input: ForkInput) {
+  async branchRecipePlan(appId: string) {
+    const app = await this.getApp(appId, false);
+    if (!app.source?.currentCommit || app.fork) throw new ForkError('Choose a verified source Git App');
+    const updates = await this.repositories.getServiceUpdates(app.id);
+    const initial = this.forkRecipes.initialSteps(app.id);
+    return {
+      appId: app.id, name: app.name,
+      existingRecipes: this.forkRecipes.list().filter((recipe) => recipe.sourceAppId === app.id).map(({ id, name, hasToken }) => ({ id, name, hasToken })),
+      services: app.services.map((service) => {
+        const update = updates.find((entry) => entry.serviceId === service.serviceId);
+        return {
+          id: service.serviceId, name: service.name, state: service.state, gitBuild: Boolean(update),
+          savedPreDeploy: Boolean(update?.preDeployCommand), recordedFirstDeploySteps: initial.filter((step) => step.serviceId === service.serviceId).length,
+        };
+      }),
+    };
+  }
+
+  async saveBranchRecipe(appId: string, options: { recipeId?: string; extraSetup: PreviewSetupStep[] }) {
+    const plan = await this.branchRecipePlan(appId);
+    const previous = options.recipeId ? this.forkRecipes.get(options.recipeId) : undefined;
+    if (previous && previous.sourceAppId !== plan.appId) throw new ForkError('Choose a recipe belonging to this source App');
+    return this.saveForkRecipe({
+      sourceAppId: plan.appId, name: previous?.name ?? `${plan.name.slice(0, 52)} previews`,
+      ttlHours: previous?.ttlHours, inheritEnvironment: true,
+      services: plan.services.map(({ id }) => ({ serviceId: id, environment: {} })),
+    }, options);
+  }
+
+  async saveForkRecipe(input: ForkInput, fromDeployment?: { recipeId?: string; extraSetup: PreviewSetupStep[] }) {
     return this.withRepositoryOperation(input.sourceAppId, async (app) => {
       if (app.id !== input.sourceAppId || app.fork || !app.source?.currentCommit) throw new ForkError('Choose a verified source Git App');
       const updates = await this.repositories.getServiceUpdates(app.id);
@@ -306,7 +335,14 @@ export class ApplicationService {
       // Preserve the verified order for migrations, independently of checkbox order.
       const order = updates.map((entry) => entry.serviceId);
       services.sort((a, b) => order.indexOf(a.serviceId) - order.indexOf(b.serviceId));
-      return this.forkRecipes.save({ ...input, repository: app.source.url, services });
+      const recordedSetup = fromDeployment && this.forkRecipes.initialSteps(app.id)
+        .filter((step) => services.some((service) => service.serviceId === step.serviceId));
+      const setup = fromDeployment?.extraSetup.map((step) => previewSetupStepSchema.parse(step));
+      if ([...recordedSetup ?? [], ...setup ?? []].some((step) => {
+        const runner = services.find((service) => service.serviceId === step.serviceId);
+        return !runner || (runner.update && step.network === 'service' && step.phase === 'before-start');
+      })) throw new ForkError('Choose an available Service; localhost setup for a Git Service must run after it starts');
+      return this.forkRecipes.save({ ...input, repository: app.source.url, services, recordedSetup, setup }, fromDeployment?.recipeId);
     });
   }
 
@@ -461,9 +497,9 @@ export class ApplicationService {
         await Promise.all(recipe.services.map(async (service) => {
           const current = sourceServices.find((candidate) => candidate.serviceId === service.serviceId);
           if (!current) throw new ForkError('A selected source Service is missing. Create a recipe with the current Services.');
-          const { environment } = await this.docker.getContainerEnvironment(current.id);
+          const { environment, privateAddresses } = await this.docker.getContainerEnvironment(current.id);
           sources.set(service.serviceId, {
-            name: current.name, runtimeName: current.runtimeName,
+            name: current.name, runtimeName: current.runtimeName, privateAddresses,
             hostnames: current.domains.map((domain) => domain.hostname), environment,
           });
         }));
@@ -512,11 +548,28 @@ export class ApplicationService {
         await this.waitForService(app.id, item.serviceId, item.service.imageId, null, false, false, checkReady);
       }
       await this.repositories.setStage(app.id, 'initializing', 'Initializing preview');
+      const executed = new Set<string>();
+      const runSetup = async (steps: PreviewSetupStep[] | undefined, phase: PreviewSetupStep['phase']) => {
+        for (const step of steps ?? []) {
+          if (step.phase !== phase) continue;
+          const key = JSON.stringify([step.serviceId, step.network, step.command]);
+          if (executed.has(key)) continue;
+          const runner = plan.find((item) => item.service.serviceId === step.serviceId)!;
+          progress('initializing', 'running first-deploy setup', runner.service.name);
+          await this.docker.runServiceInitializationCommand(runner.containerId, step.command, step.network, undefined, true);
+          executed.add(key);
+        }
+      };
+      await runSetup(recipe.recordedSetup, 'before-start');
       for (const { service, update, containerId } of plan) {
         if (!update?.preDeployCommand) continue;
+        const key = JSON.stringify([service.serviceId, 'app', update.preDeployCommand]);
+        if (executed.has(key)) continue;
         progress('initializing', 'running the pre-deploy command', service.name);
         await this.docker.runServiceInitializationCommand(containerId, update.preDeployCommand, 'app', undefined, true);
+        executed.add(key);
       }
+      await runSetup(recipe.setup, 'before-start');
       if (recipe.seed) {
         const runner = plan.find((item) => item.service.serviceId === recipe.seed!.serviceId)!;
         const network = runner.update ? 'app' : 'service';
@@ -534,6 +587,8 @@ export class ApplicationService {
       }
       progress('deploying', 'configuring preview routes');
       await this.syncRoutes();
+      await runSetup(recipe.recordedSetup, 'after-start');
+      await runSetup(recipe.setup, 'after-start');
       progress('verifying', 'checking preview health');
       await this.repositories.setStage(app.id, 'verifying', 'Checking preview health');
       const updates = plan.flatMap((item) => item.update ?? []);
@@ -1270,9 +1325,20 @@ export class ApplicationService {
   }
   async runServiceInitializationCommand(appIdOrName: string, serviceIdOrName: string, command: string[], networkMode: ServiceCommandNetworkMode = 'app') {
     const app = await this.apps.get(appIdOrName);
-    this.assertAppNotUpdating(app.id);
-    const service = await this.service(app.id, serviceIdOrName);
-    return this.docker.runServiceInitializationCommand(service.id, command, networkMode);
+    const run = async () => {
+      this.assertAppNotUpdating(app.id);
+      const service = await this.service(app.id, serviceIdOrName);
+      const result = await this.docker.runServiceInitializationCommand(service.id, command, networkMode);
+      if (app.source && !app.source.currentCommit && !app.fork && service.serviceId) {
+        this.forkRecipes.recordInitialStep(app.id, previewSetupStepSchema.parse({
+          serviceId: service.serviceId, command, network: networkMode,
+          phase: service.state === 'running' ? 'after-start' : 'before-start',
+        }));
+      }
+      return result;
+    };
+    if (app.source && !app.source.currentCommit && !app.fork) return this.withRepositoryOperation(app.id, run);
+    return run();
   }
 
   async configureServiceUpdateCommand(appIdOrName: string, serviceIdOrName: string, command: string[] | null) {

@@ -351,6 +351,7 @@ function toolLabel(part: Record<string, unknown>) {
     requestGitHubWebhookSetup: 'Setting up GitHub automatic updates', getGitHubWebhookSetup: 'Checking GitHub automatic updates',
     listForkRecipes: 'Checking preview recipes', deployBranchPreview: 'Deploying branch preview',
     getPreviewSeedStatus: 'Checking preview seed setup', configurePreviewSeedPreparation: 'Configuring preview seed preparation',
+    getBranchRecipePlan: 'Reading the verified deployment', createBranchRecipeFromDeployment: 'Saving the branch recipe',
     getContainerLogs: 'Reading logs', getContainerStats: 'Reading container metrics', getServerStats: 'Reading server metrics',
   };
   return labels[name] ?? name;
@@ -589,6 +590,12 @@ function toolDetails(part: Record<string, unknown>) {
     details.push({ text: `Recipe: ${input.recipeId}` });
     details.push({ text: input.commands.length ? `Commands: ${JSON.stringify(input.commands)}` : 'Remove preparation commands' });
   }
+  if (name === 'createBranchRecipeFromDeployment' && Array.isArray(input?.extraSetup)) {
+    for (const raw of input.extraSetup) {
+      const step = recordValue(raw);
+      if (step) details.push({ text: `${step.phase === 'after-start' ? 'After start' : 'Before start'} · ${step.serviceId}: ${JSON.stringify(step.command)}` });
+    }
+  }
   if (name === 'configureServiceDeploymentStrategy') details.push({ text: input?.strategy === 'blue-green' ? 'Deployment: healthy blue/green HTTP traffic switch' : 'Deployment: stop/start replacement' });
   if (name === 'runServiceInitializationCommand') details.push({ text: input?.networkMode === 'service' ? 'Network: live Service localhost' : 'Network: private App network' });
   if (typeof input?.volumeName === 'string') details.push({ text: `Volume: ${input.volumeName}` });
@@ -734,6 +741,11 @@ function approvalCopy(part: Record<string, unknown>) {
   if (name === 'configurePreviewSeedPreparation') return {
     title: 'Save these preview preparation commands?',
     detail: 'This replaces the preparation commands for this recipe. They run before the existing seed on the first deployment of each new preview and can change its data.',
+    targets,
+  };
+  if (name === 'createBranchRecipeFromDeployment') return {
+    title: recordValue(part.input)?.recipeId ? 'Replace this branch recipe?' : 'Save this branch recipe?',
+    detail: 'New previews copy all source variables, including secrets, and replay saved setup. Branch code can read the variables. Replacing a recipe keeps its token and replaces its custom preview settings.',
     targets,
   };
   if (name === 'removeRouteProtection') return { title: 'Make this route public?', detail: 'Anyone who knows the URL will be able to access it without a password.', targets };
@@ -1050,6 +1062,13 @@ async function submitPrompt() {
   prompt.value = '';
   if (!activeConversationId.value) activeConversationId.value = conversationId();
   await sendMessage({ text });
+}
+
+async function createBranchRecipe(app: AppInfo) {
+  if (!settings.value?.configured) { openSettings(app.id); return; }
+  if (chatBusy.value) return;
+  if (!activeConversationId.value) activeConversationId.value = conversationId();
+  await sendMessage({ text: `Create a branch recipe from the verified deployment of ${app.name} (${app.id}). Copy all Services and their environment, reuse the deployment and first-deploy setup, and find any missing setup in the repository. Ask me only if a setup choice is needed. If there is already a recipe for this App, tell me so I can choose whether to replace it or create a new one.` });
 }
 
 async function newConversation() {
@@ -1753,7 +1772,7 @@ onBeforeUnmount(() => {
             </section>
             </div>
               <div class="container-actions app-actions">
-             <button v-if="app.source?.currentCommit && !app.fork" class="logs-button" @click="openSettings(app.id)">Fork branch</button>
+              <button v-if="app.source?.currentCommit && !app.fork" class="logs-button" :disabled="chatBusy" @click="createBranchRecipe(app)">Create branch recipe</button>
              <button v-if="app.services.length" class="logs-button" :disabled="actionId === app.id" @click="showAppLogs(app)">Logs</button>
              <details class="actions-menu">
                <summary>App actions <svg aria-hidden="true" viewBox="0 0 12 12"><path d="m3 4.5 3 3 3-3"></path></svg></summary>

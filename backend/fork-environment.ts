@@ -4,6 +4,7 @@ import type { ForkService } from './fork-recipes.js';
 export interface ForkEnvironmentSource {
   name: string;
   runtimeName: string;
+  privateAddresses?: string[];
   hostnames: string[];
   environment: Record<string, string>;
 }
@@ -35,7 +36,7 @@ export function configureForkEnvironments(
     const environment = { ...source?.environment };
     aliases.set(service.name.toLowerCase(), service.name);
     if (source) {
-      for (const alias of [source.name, source.runtimeName]) aliases.set(alias.toLowerCase(), service.name);
+      for (const alias of [source.name, source.runtimeName, ...source.privateAddresses ?? []]) aliases.set(alias.toLowerCase(), service.name);
     }
     const previewUrl = urls.get(service.name);
     if (previewUrl) for (const hostname of source?.hostnames ?? []) publicUrls.set(hostname.toLowerCase(), previewUrl);
@@ -52,7 +53,8 @@ export function configureForkEnvironments(
     const settings = overrides[index]!;
     for (const [key, value] of Object.entries(environment)) {
       if (Object.hasOwn(settings, key)) continue;
-      const alias = key.endsWith('_HOST') ? aliases.get(value.toLowerCase()) : undefined;
+      const alias = /(?:^|_)(?:HOST|HOSTNAME|SERVER|ADDR|ADDRESS)$|^PGHOST$/i.test(key)
+        ? aliases.get(value.toLowerCase()) : undefined;
       environment[key] = alias ?? previewUrlValue(value, aliases, publicUrls, postgresCredentials);
     }
     for (const [hostKey, userKey, passwordKey] of [['DB_HOST', 'DB_USER', 'DB_PASSWORD'], ['PGHOST', 'PGUSER', 'PGPASSWORD']] as const) {
@@ -75,18 +77,19 @@ export function configureForkEnvironments(
 }
 
 function previewUrlValue(value: string, aliases: Map<string, string>, publicUrls: Map<string, string>, postgresCredentials: Map<string, PostgresCredentials>) {
-  if (!/^(?:https?|postgres(?:ql)?):\/\//i.test(value) || /\s/u.test(value) || !URL.canParse(value)) return value;
+  if (!/^[a-z][a-z\d+.-]*:\/\/[^/]/i.test(value) || /\s/u.test(value) || !URL.canParse(value)) return value;
   const url = new URL(value);
   if (url.protocol === 'http:' || url.protocol === 'https:') {
     const previewUrl = publicUrls.get(url.hostname);
-    if (!previewUrl || url.username || url.password) return value;
-    const suffix = value === url.origin ? '' : `${url.pathname}${url.search}${url.hash}`;
-    return `${previewUrl}${suffix}`;
+    if (previewUrl && !url.username && !url.password) {
+      const suffix = value === url.origin ? '' : `${url.pathname}${url.search}${url.hash}`;
+      return `${previewUrl}${suffix}`;
+    }
   }
-  const alias = aliases.get(url.hostname.toLowerCase());
+  const alias = aliases.get(url.hostname.toLowerCase().replace(/^\[|\]$/g, ''));
   if (!alias) return value;
   url.hostname = alias;
-  const credentials = postgresCredentials.get(alias);
+  const credentials = /^postgres(?:ql)?:$/.test(url.protocol) ? postgresCredentials.get(alias) : undefined;
   if (credentials && (!url.username || url.username === encodeURIComponent(credentials.user))) {
     url.password = credentials.password.replaceAll('%', '%25');
   }
