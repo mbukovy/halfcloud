@@ -275,7 +275,7 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   assert.deepEqual(db.namedVolumes, { 'data-0': '/data' });
   assert.deepEqual(db.sharedVolumes, {});
   assert.equal(web.environment.BASE_URL, preview.urls[0]);
-  assert.match(preview.urls[0], /^https:\/\/web-[a-f0-9]{8}-1-app\.31\.97\.32\.14\.nip\.io$/);
+  assert.deepEqual(preview.urls, ['https://feature-checkout.projectx.31.97.32.14.nip.io']);
   assert.equal(web.environment.DB, `redis://:${db.environment.PASSWORD}@redis`);
   assert.ok(!web.environment.API_KEY);
   assert.ok((await environment.list(web.serviceId)).every((variable) => variable.protectedFromAI));
@@ -299,6 +299,7 @@ test('branch previews reuse saved builds, isolate storage and environment, and o
   assert.equal((await apps.get(app.id)).source.currentCommit, currentCommit);
   const another = await applications.deployFork(recipe, 'feature-checkout');
   assert.notEqual(another.appId, preview.appId);
+  assert.match(another.urls[0], /^https:\/\/feature-checkout-p[a-f0-9]{8}\.projectx\.31\.97\.32\.14\.nip\.io$/);
   assert.notEqual(created[2].environment.PASSWORD, db.environment.PASSWORD);
   await applications.configureServiceUpdateCommand(preview.appId, 'web', ['changed']);
   await assert.rejects(applications.deployFork(recipe, branch), /settings have changed/);

@@ -2,6 +2,8 @@
 
 A fork recipe creates one preview App per branch of an existing repository. For example, include `web` and `db` for pull requests, or save another recipe that also runs `worker`. Different recipes create different previews even for the same branch.
 
+New previews with the default `nip.io` domain use `{branch}.{repo}x.{ip}.nip.io` for the main web Service and `{service}.{branch}.{repo}x.{ip}.nip.io` for other public Services. The `x` is literal. Names are converted to DNS labels, and HalfCloud adds a short suffix to the branch label if an address is already in use. Existing previews keep their URLs.
+
 From a verified Git App, select **Create branch recipe** to start in chat. HalfCloud reuses the saved build and readiness settings for every Service, reads the source environment when a preview is created, and rewrites recognized private Service hostnames, aliases, and addresses to the preview network. It also replays the successful initialization commands recorded before the first verified deployment. For older deployments where those commands were not recorded, chat checks the repository's startup and deployment documentation and asks about any unresolved choice, such as optional demo data. Review the plan in chat before saving. To keep an existing deployment token, tell chat to replace the matching recipe instead of creating a new one.
 
 ## Create a recipe

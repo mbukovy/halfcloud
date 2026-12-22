@@ -17,6 +17,8 @@ export class AppBusyError extends Error {
   readonly code = 'app_busy';
 }
 
+class HostnameConflictError extends Error {}
+
 export class ApplicationService {
   private readonly repositoryOperations = new Set<string>();
   private readonly updatingApps = new Set<string>();
@@ -24,6 +26,7 @@ export class ApplicationService {
   private webhookService?: GitHubWebhookService;
   private recipeStore?: ForkRecipeStore;
   private readonly deployingForks = new Set<string>();
+  private readonly previewHostnames = new Set<string>();
   private readonly deploymentRoutes = new Map<string, Map<string, string>>();
   private routeOperation: Promise<void> = Promise.resolve();
 
@@ -488,11 +491,36 @@ export class ApplicationService {
       report({ commit });
       progress('preparing', 'configuring preview URLs and environment');
       const urls = new Map<string, string>();
-      for (const [i, item] of plan.entries()) {
+      const publicServices = plan.filter(({ service }) => service.targets.some((target) => target.endsWith('/tcp')));
+      const primary = publicServices.find(({ service }) => service.update && service.name === 'web')
+        ?? publicServices.find(({ service }) => service.update) ?? publicServices[0];
+      const repository = normalizeRepositoryUrl(recipe.repository).repository
+        ?? new URL(recipe.repository).pathname.split('/').filter(Boolean).at(-1)?.replace(/\.git$/i, '');
+      const branchLabel = this.previewHostnameLabel(branch, 63, 'branch');
+      const repoLabel = this.previewHostnameLabel(repository ?? '', 62, 'repo');
+      const nipDomain = /\.nip\.io\.?$/i.test(process.env.HALFCLOUD_BASE_DOMAIN ?? '');
+      for (const [index, item] of publicServices.entries()) {
         const { service } = item;
-        if (!service.targets.some((target) => target.endsWith('/tcp'))) continue;
-        item.hostname = this.defaultHostname(`${service.name.slice(0, 32)}-${app.id.slice(4, 12)}-${i}`);
-        await this.assertHostnameAvailable(item.hostname);
+        const prefix = item === primary ? '' : `${this.previewHostnameLabel(service.name, 63, 'service')}.`;
+        const preferred = this.defaultHostname(`${prefix}${branchLabel}.${repoLabel}x`);
+        const uniqueBranch = `${this.previewHostnameLabel(branch, 53, 'branch')}-p${app.id.slice(4, 12)}`;
+        const fallback = this.defaultHostname(`${prefix}${uniqueBranch}.${repoLabel}x`);
+        const candidates = nipDomain ? [preferred, fallback] : [
+          this.defaultHostname(`${service.name.slice(0, 32)}-${app.id.slice(4, 12)}-${index}`),
+        ];
+        for (const hostname of candidates) {
+          if (this.previewHostnames.has(hostname)) continue;
+          this.previewHostnames.add(hostname);
+          try {
+            await this.assertHostnameAvailable(hostname);
+            item.hostname = hostname;
+            break;
+          } catch (error) {
+            this.previewHostnames.delete(hostname);
+            if (!(error instanceof HostnameConflictError)) throw error;
+          }
+        }
+        if (!item.hostname) throw new HostnameConflictError('Could not reserve an available preview hostname');
         urls.set(service.name, `https://${item.hostname}`);
       }
       const sources = new Map<string, ForkEnvironmentSource>();
@@ -614,6 +642,7 @@ export class ApplicationService {
       }
       throw new ForkError(`Preview failed while ${step}`, 502, { cause: error });
     } finally {
+      for (const { hostname } of plan) if (hostname) this.previewHostnames.delete(hostname);
       this.updatingApps.delete(app.id);
       this.repositoryOperations.delete(app.id);
     }
@@ -2042,10 +2071,18 @@ export class ApplicationService {
       const serviceKey = application.serviceId ?? application.name;
       if (serviceKey === exceptApplication) continue;
       const domains = await this.domains.get(serviceKey, application.hostname);
-      if (domains.some((domain) => domain.hostname === hostname)) throw new Error(`${hostname} is already attached to ${application.name}`);
+      if (domains.some((domain) => domain.hostname === hostname)) throw new HostnameConflictError(`${hostname} is already attached to ${application.name}`);
     }
-    if ((await this.redirects.list()).some((redirect) => redirect.hostname === hostname)) throw new Error(`${hostname} already has a redirect`);
-    if (hostname === process.env.HALFCLOUD_HOSTNAME?.toLowerCase()) throw new Error(`${hostname} is reserved for HalfCloud`);
+    if ((await this.redirects.list()).some((redirect) => redirect.hostname === hostname)) throw new HostnameConflictError(`${hostname} already has a redirect`);
+    if (hostname === process.env.HALFCLOUD_HOSTNAME?.toLowerCase()) throw new HostnameConflictError(`${hostname} is reserved for HalfCloud`);
+  }
+
+  private previewHostnameLabel(value: string, limit: number, fallback: string) {
+    const label = value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '')
+      .slice(0, limit).replace(/-+$/, '');
+    // nip.io also recognizes hyphenated IPv4 addresses earlier in the hostname.
+    return (/(?:^|-)\d{1,3}(?:-\d{1,3}){3}(?:-|$)/.test(label)
+      ? label.replace(/(?<=\d)-(?=\d)/g, 'x') : label) || fallback;
   }
 
   private defaultHostname(name: string) {
